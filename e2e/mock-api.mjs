@@ -32,10 +32,12 @@ const ok = (data, meta = {}) => ({ success: true, data, meta, message: null });
 const hit = (overrides = {}) => ({
   doctor_id: DOCTOR, display_name: 'Dr. Ana Reyes', professional_title: 'MD', specialties: ['Pediatrics'], languages: ['en', 'fil'], years_experience: 8,
   is_verified: true, offers_online: true, fee_from: fee(50000),
-  locations: [{ clinic_id: CLINIC, clinic_name: 'Santos Family Clinic', clinic_location_id: LOCATION, location_name: 'Makati branch', city: 'Makati', fee_min: 65000, fee_max: 65000, distance_km: null }],
+  locations: [{ clinic_id: CLINIC, clinic_name: 'Santos Family Clinic', clinic_location_id: LOCATION, location_name: 'Makati branch', city: 'Makati', fee_min: 65000, fee_max: 65000, next_available_at: null, distance_km: null }],
+  // Next open time (4.10): three days ahead at 09:00 Manila (01:00Z). Test fixture only.
+  next_available_at: `${new Date(Date.now() + 8 * 3600 * 1000 + 3 * 86400 * 1000).toISOString().slice(0, 10)}T01:00:00Z`,
   ...overrides,
 });
-const second = hit({ doctor_id: '01a1ed01-0000-7000-8000-00000000d002', display_name: 'Dr. Ben Cruz', specialties: ['Cardiology'], offers_online: false, fee_from: fee(80000) });
+const second = hit({ doctor_id: '01a1ed01-0000-7000-8000-00000000d002', display_name: 'Dr. Ben Cruz', specialties: ['Cardiology'], offers_online: false, fee_from: fee(80000), next_available_at: null });
 const searchMeta = (found, extra = {}) => ({ found, next_cursor: null, took_ms: 4, cache_hit: false, degraded: false, facets: {}, ...extra });
 function searchDoctors(url) {
   const q = url.searchParams.get('q') ?? '';

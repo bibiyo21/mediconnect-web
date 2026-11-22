@@ -145,3 +145,25 @@ export function latestOnly() {
 }
 
 export const isAbort = (e: unknown) => (e as Error | undefined)?.name === 'AbortError';
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const manilaDate = (d: Date) => new Date(d.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+
+/**
+ * The next open time in Philippine time (4.10): "Today, 2:30 PM", "Tomorrow,
+ * 9:00 AM" or "Mon 30 Nov, 9:00 AM". Advisory: the clinic confirms every
+ * booking. Null stays null; nothing is invented.
+ */
+export function formatNextOpen(iso: string | null | undefined, now: Date = new Date()): string | null {
+  if (!iso) return null;
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return null;
+  const manila = new Date(at.getTime() + 8 * 3600 * 1000);
+  const h = manila.getUTCHours();
+  const time = `${h % 12 === 0 ? 12 : h % 12}:${String(manila.getUTCMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  const day = manilaDate(at);
+  if (day === manilaDate(now)) return `Today, ${time}`;
+  if (day === manilaDate(new Date(now.getTime() + 86400 * 1000))) return `Tomorrow, ${time}`;
+  return `${WEEKDAYS[manila.getUTCDay()]} ${manila.getUTCDate()} ${MONTHS[manila.getUTCMonth()]}, ${time}`;
+}

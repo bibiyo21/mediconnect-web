@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DoctorSearch } from '@/components/DoctorSearch';
-import { apiQuery, emptyFilters, filtersFromParams, latestOnly, pageUrl } from '@/lib/search';
+import { apiQuery, emptyFilters, filtersFromParams, formatNextOpen, latestOnly, pageUrl } from '@/lib/search';
 
 describe('latestOnly', () => {
   it('aborts the request before when a new one starts', async () => {
@@ -71,5 +71,17 @@ describe('DoctorSearch', () => {
 
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Stop using my location' })));
     expect(urls().at(-1)!.searchParams.has('lat')).toBe(false);
+  });
+});
+
+describe('formatNextOpen (4.10)', () => {
+  // 23:30 in Manila is 15:30 UTC: "today" follows Manila.
+  const now = new Date('2026-11-22T15:30:00Z');
+  it('formats in Philippine time and never invents a time', () => {
+    expect(formatNextOpen('2026-11-22T15:45:00Z', now)).toBe('Today, 11:45 PM');
+    expect(formatNextOpen('2026-11-23T01:00:00Z', now)).toBe('Tomorrow, 9:00 AM');
+    expect(formatNextOpen('2026-11-30T06:30:00Z', now)).toBe('Mon 30 Nov, 2:30 PM');
+    expect(formatNextOpen(null, now)).toBeNull();
+    expect(formatNextOpen('soon', now)).toBeNull();
   });
 });

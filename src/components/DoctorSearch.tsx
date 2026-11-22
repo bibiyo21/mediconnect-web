@@ -19,6 +19,7 @@ import {
   type SearchPage,
   type SpecialtySuggestion,
   SearchFailed,
+  formatNextOpen,
 } from '@/lib/search';
 import { useDebouncedValue } from '@/lib/useDebouncedValue';
 
@@ -340,6 +341,7 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
 }
 
 function ResultCard({ doctor: d }: { doctor: DoctorResult }) {
+  const next = formatNextOpen(d.next_available_at);
   return (
     <li className="directory-card">
       <h2><Link href={`/doctors/${d.doctor_id}`}>{d.display_name}</Link></h2>
@@ -352,6 +354,7 @@ function ResultCard({ doctor: d }: { doctor: DoctorResult }) {
       ) : null}
       {d.offers_online ? <p className="muted">Online consultations</p> : null}
       {d.fee_from ? <p>From <strong>{d.fee_from.formatted}</strong></p> : null}
+      {next ? <p>Next open time: {next} <span className="muted">(a guide; the clinic confirms)</span></p> : null}
     </li>
   );
 }

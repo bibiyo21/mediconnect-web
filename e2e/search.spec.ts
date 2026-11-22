@@ -190,3 +190,9 @@ test('screenshot', async ({ page }, info) => {
   await page.goto('/search?q=broken');
   await page.screenshot({ path: `${dir}/web-search-error-${info.project.name}.png`, fullPage: true });
 });
+
+test('results show the next open time as a guide (4.10)', async ({ page }) => {
+  await page.goto('/search');
+  await expect(page.getByText(/^Next open time: (Today|Tomorrow|\w{3} \d{1,2} \w{3}), 9:00 AM/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText('(a guide; the clinic confirms)')).toBeVisible();
+});

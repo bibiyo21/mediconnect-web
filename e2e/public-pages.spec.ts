@@ -58,3 +58,52 @@ test('an unknown or invalid doctor id is a 404', async ({ page }) => {
   expect((await page.goto('/doctors/not-a-uuid'))?.status()).toBe(404);
   expect((await page.goto('/doctors/01a1ed01-0000-7000-8000-000000000999'))?.status()).toBe(404);
 });
+
+// Next open time on the profile (4.11). Dates are computed from the clock the mock also uses.
+const NONE = '01a1ed01-0000-7000-8000-00000000d003';
+const BROKEN = '01a1ed01-0000-7000-8000-00000000d004';
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const manilaDay = (offset: number) => new Date(Date.now() + 8 * 3600 * 1000 + offset * 86400 * 1000);
+const label = (offset: number) => { const d = manilaDay(offset); return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
+
+test.describe('next open time on a profile', () => {
+  test('shows the earliest time per consultation type, in Philippine time, as a guide', async ({ page }) => {
+    await page.goto(`/doctors/${DOCTOR}`);
+    const block = page.getByRole('region', { name: 'Next open time' });
+    await expect(block.getByRole('listitem')).toHaveCount(2);
+    await expect(block.getByRole('listitem').nth(0)).toHaveText(`In person: ${label(3)}, 9:00 AM at Santos Family Clinic, Makati branch`);
+    await expect(block.getByRole('listitem').nth(1)).toHaveText('Online: Tomorrow, 3:00 PM');
+    await expect(block.getByText('Philippine time', { exact: false })).toBeVisible();
+    await expect(block.getByText('a guide', { exact: false })).toBeVisible();
+    await expect(block.getByText('You cannot book here yet', { exact: false })).toBeVisible();
+    await expect(block.getByRole('button')).toHaveCount(0);
+    await expect(block.getByRole('link')).toHaveCount(0);
+  });
+
+  test('says no appointment times are listed, without implying the clinic is closed', async ({ page }) => {
+    await page.goto(`/doctors/${NONE}`);
+    const block = page.getByRole('region', { name: 'Next open time' });
+    await expect(block.getByText('No appointment times listed for the next 2 weeks. The clinic may have other times or walk-ins.')).toBeVisible();
+    await expect(block.getByRole('listitem')).toHaveCount(0);
+  });
+
+  test('leaves the block out, with no error banner, when availability fails', async ({ page }) => {
+    await page.goto(`/doctors/${BROKEN}`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Dr. Dan Uy' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Where to see Dr. Dan Uy' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Next open time' })).toHaveCount(0);
+    // (Next's own route announcer is also role=alert, so look for the page's error notice instead.)
+    await expect(page.locator('.notice--error')).toHaveCount(0);
+    await expect(page.getByText('not reachable', { exact: false })).toHaveCount(0);
+  });
+
+  for (const id of [DOCTOR, NONE, BROKEN]) {
+    test(`profile ${id.slice(-4)} has no WCAG 2.2 AA violations and no horizontal scroll`, async ({ page }) => {
+      await page.goto(`/doctors/${id}`);
+      const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
+      expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    });
+  }
+});

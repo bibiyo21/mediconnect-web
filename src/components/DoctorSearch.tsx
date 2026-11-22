@@ -1,11 +1,18 @@
 'use client';
 
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   DEGRADED_NOTICE,
+  AVAILABILITY_DAYS,
   NEAR_ME_RADIUS_KM,
+  AVAILABILITY_IGNORED_NOTICE,
+  dateRangeError,
   failureMessage,
+  filtersFromParams,
+  paramsRecord,
+  validDate,
   isAbort,
   latestOnly,
   pageUrl,
@@ -19,7 +26,13 @@ import {
   type SearchPage,
   type SpecialtySuggestion,
   SearchFailed,
+  TIMES_OF_DAY,
+  formatDay,
   formatNextOpen,
+  lastAvailabilityDate,
+  manilaToday,
+  type Sort,
+  type TimeOfDay,
 } from '@/lib/search';
 import { useDebouncedValue } from '@/lib/useDebouncedValue';
 
@@ -35,6 +48,8 @@ interface Props {
   initialPage: SearchPage | null;
   /** Shown when the URL names a subspecialty (the server cannot know its label). */
   initialSubspecialtyName?: string | null;
+  /** Today in the Philippines (YYYY-MM-DD), from the server so the date field's range matches on both sides. */
+  today?: string;
 }
 
 /**
@@ -43,13 +58,29 @@ interface Props {
  * new search aborts the previous one, the URL follows the filters (never the
  * location), and specialties are suggested as an ARIA combobox.
  */
-export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage, initialSubspecialtyName = null }: Props) {
+export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage, initialSubspecialtyName = null, today = manilaToday() }: Props) {
   const ids = { listbox: useId(), status: useId() };
-  const [text, setText] = useState(initialFilters.q);
-  const [cityText, setCityText] = useState(initialFilters.city);
-  const [mode, setMode] = useState<Mode>(initialFilters.mode);
-  const [specialty, setSpecialty] = useState(initialFilters.specialty);
-  const [sub, setSub] = useState<{ id: string; name: string } | null>(initialFilters.subspecialty ? { id: initialFilters.subspecialty, name: initialSubspecialtyName ?? 'Selected subspecialty' } : null);
+  // The address bar can be ahead of the props: after Back, Next restores this page from its router
+  // cache (rendered for the URL it was first loaded with) while the URL keeps the filters set here.
+  // Start from the URL, and search again when it differs from what the server rendered.
+  const urlParams = useSearchParams();
+  const [start] = useState<SearchFilters>(() => {
+    if (!urlParams) return initialFilters;
+    const fromUrl = filtersFromParams(paramsRecord(new URLSearchParams(urlParams.toString())), today);
+    return pageUrl(fromUrl) === pageUrl(initialFilters) ? initialFilters : fromUrl;
+  });
+  const fresh = start === initialFilters;
+  const [text, setText] = useState(start.q);
+  const [cityText, setCityText] = useState(start.city);
+  const [mode, setMode] = useState<Mode>(start.mode);
+  const [specialty, setSpecialty] = useState(start.specialty);
+  const [sub, setSub] = useState<{ id: string; name: string } | null>(start.subspecialty ? { id: start.subspecialty, name: (fresh && initialSubspecialtyName) || 'Selected subspecialty' } : null);
+  // Only a valid date reaches the filters (and so the URL, the chip and the API); the field keeps what was typed.
+  const [date, setDate] = useState(start.date);
+  const [dateInput, setDateInput] = useState(start.date);
+  const dateInvalid = dateInput !== '' && validDate(dateInput, today) === '';
+  const [time, setTime] = useState<TimeOfDay>(start.time);
+  const [sort, setSort] = useState<Sort>(start.sort);
   const [coords, setCoords] = useState<Coords | null>(null);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
@@ -70,18 +101,17 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
   const effective = submitted ?? { q, city };
 
   const filters = useMemo<SearchFilters>(
-    () => ({ q: effective.q, city: effective.city, mode, specialty, subspecialty: specialty && sub ? sub.id : '' }),
-    [effective.q, effective.city, mode, specialty, sub],
+    () => ({ q: effective.q, city: effective.city, mode, specialty, subspecialty: specialty && sub ? sub.id : '', date, time, sort }),
+    [effective.q, effective.city, mode, specialty, sub, date, time, sort],
   );
 
   // Each result remembers the request it answers; status is derived, never set in an effect.
   const requestKey = JSON.stringify([filters, coords, retry]);
-  const [result, setResult] = useState<Result>(() => ({
-    key: requestKey,
-    page: initialPage,
-    doctors: initialPage?.doctors ?? [],
-    error: initialPage ? null : new SearchFailed(503),
-  }));
+  const [result, setResult] = useState<Result>(() =>
+    fresh
+      ? { key: requestKey, page: initialPage, doctors: initialPage?.doctors ?? [], error: initialPage ? null : new SearchFailed(503) }
+      : { key: '', page: null, doctors: [], error: null }, // the server's page answers other filters: search again
+  );
   const status: Status = result.key !== requestKey ? 'loading' : result.error ? 'error' : 'idle';
   const { page, doctors, error } = result;
 
@@ -90,7 +120,7 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
   const answered = result.key === requestKey;
 
   // The URL follows the filters (never the location), only when they change.
-  const lastUrl = useRef(pageUrl(initialFilters));
+  const lastUrl = useRef(pageUrl(start));
   useEffect(() => {
     const next = pageUrl(filters);
     if (next === lastUrl.current) return;
@@ -106,12 +136,12 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
       return;
     }
     searches.current
-      .run((signal) => searchDoctors(apiUrl, filters, { coords, signal }))
+      .run((signal) => searchDoctors(apiUrl, filters, { coords, signal, today }))
       .then((next) => setResult({ key: requestKey, page: next, doctors: next.doctors, error: null }))
       .catch((e) => {
         if (!isAbort(e)) setResult({ key: requestKey, page: null, doctors: [], error: e });
       });
-  }, [answered, filters, coords, requestKey, apiUrl]);
+  }, [answered, filters, coords, requestKey, apiUrl, today]);
 
   useEffect(() => () => {
     searches.current.cancel();
@@ -198,7 +228,7 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
     setLoadingMore(true);
     try {
       const key = requestKey;
-      const next = await searches.current.run((signal) => searchDoctors(apiUrl, filters, { coords, cursor: page.nextCursor ?? undefined, signal }));
+      const next = await searches.current.run((signal) => searchDoctors(apiUrl, filters, { coords, cursor: page.nextCursor ?? undefined, signal, today }));
       setResult((r) => (r.key !== key ? r : { ...r, page: next, doctors: [...r.doctors, ...next.doctors.filter((d) => !r.doctors.some((x) => x.doctor_id === d.doctor_id))] }));
     } catch (err) {
       if (!isAbort(err)) setResult((r) => ({ ...r, error: err }));
@@ -210,7 +240,9 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
   const typing = text.trim() !== effective.q || cityText.trim() !== effective.city;
   const busy = status === 'loading' || (typing && submitted === null);
   const found = page?.found ?? 0;
-  const statusText = busy ? 'Searching…' : status === 'error' ? '' : found === 0 ? 'No doctors match. Try a different word, or remove a filter.' : `${found} ${found === 1 ? 'doctor' : 'doctors'} found${coords ? ` within ${NEAR_ME_RADIUS_KM} km` : ''}`;
+  const openTimes = date !== '' || time !== '';
+  const noMatch = openTimes ? 'No doctors have open times that match. Try another day or time of day, or remove a filter.' : 'No doctors match. Try a different word, or remove a filter.';
+  const statusText = busy ? 'Searching…' : status === 'error' ? '' : found === 0 ? noMatch : `${found} ${found === 1 ? 'doctor' : 'doctors'} found${coords ? ` within ${NEAR_ME_RADIUS_KM} km` : ''}`;
   const nextHref = page?.nextCursor ? `${pageUrl(filters)}${pageUrl(filters).includes('?') ? '&' : '?'}cursor=${encodeURIComponent(page.nextCursor)}` : null;
 
   return (
@@ -261,6 +293,9 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
           </div>
           <p id="search-q-hint" className="muted small">A name, specialty, condition, service or clinic. Specialty suggestions appear as you type.</p>
         </div>
+        <p id="search-open-hint" className="muted small search-form__hint">
+          Date and time of day find doctors with an open time then (Philippine time, up to {AVAILABILITY_DAYS} days ahead). Open times are a guide: booking through MediConnect is not available yet, and the clinic confirms.
+        </p>
         <div className="directory-filters search-form__filters">
           <label>
             Specialty
@@ -288,6 +323,41 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
               <option value="ONLINE">Online</option>
             </select>
           </label>
+          <div className="search-form__date">
+            <label>
+              Date
+              <input
+                id="search-date"
+                name="date"
+                type="date"
+                value={dateInput}
+                min={today}
+                max={lastAvailabilityDate(today)}
+                aria-invalid={dateInvalid || undefined}
+                aria-describedby={dateInvalid ? 'search-date-error search-open-hint' : 'search-open-hint'}
+                onChange={(e) => {
+                  setDateInput(e.target.value);
+                  setDate(validDate(e.target.value, today)); // invalid: no date filter (unchanged while it stays invalid, so no extra searches)
+                }}
+              />
+            </label>
+            {/* Outside the label, so the field's name stays "Date"; announced through aria-describedby. */}
+            {dateInvalid ? <p id="search-date-error" className="field-error">{dateRangeError(today)}</p> : null}
+          </div>
+          <label>
+            Time of day
+            <select name="time" value={time} aria-describedby="search-open-hint" onChange={(e) => setTime(e.target.value as TimeOfDay)}>
+              <option value="">Any time</option>
+              {TIMES_OF_DAY.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+            </select>
+          </label>
+          <label>
+            Sort by
+            <select name="sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+              <option value="">Best match</option>
+              <option value="next_available">Soonest open time</option>
+            </select>
+          </label>
           {specialty && sub ? <input type="hidden" name="subspecialty" value={sub.id} /> : null}
           <button className="button" type="submit">Search</button>
         </div>
@@ -300,10 +370,17 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
         </p>
       ) : null}
 
+      {openTimes ? (
+        <p className="search-chip">
+          <span>Open times: {date ? formatDay(date) : 'any day'}{time ? `, ${TIMES_OF_DAY.find((t) => t.value === time)?.short ?? ''}` : ''}</span>
+          <button type="button" className="button button--secondary" onClick={() => { setDate(''); setDateInput(''); setTime(''); }}>Clear date and time</button>
+        </p>
+      ) : null}
+
       <div className="near-me">
         {coords ? (
           <>
-            <p className="small">Showing doctors within {NEAR_ME_RADIUS_KM} km of you, nearest first. Your location is used for this search only and is not saved.</p>
+            <p className="small">Showing doctors within {NEAR_ME_RADIUS_KM} km of you, {sort === 'next_available' ? 'soonest open time first' : 'nearest first'}. Your location is used for this search only and is not saved.</p>
             <button type="button" className="button button--secondary" onClick={() => setCoords(null)}>Stop using my location</button>
           </>
         ) : (
@@ -314,6 +391,7 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
         {locationError ? <p className="small" role="alert">{locationError}</p> : null}
       </div>
 
+      {page?.availabilityIgnored ? <p className="notice notice--warning" role="note">{AVAILABILITY_IGNORED_NOTICE}</p> : null}
       {page?.degraded ? <p className="notice notice--warning" role="note">{DEGRADED_NOTICE}</p> : null}
       <p id={ids.status} className="search-status" role="status" aria-live="polite">{statusText}</p>
       {status === 'error' ? (

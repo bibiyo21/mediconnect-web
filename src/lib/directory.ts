@@ -1,4 +1,5 @@
 import type { components } from '@mediconnect/api-types';
+import { readSlots, type AvailabilitySlot } from '@/lib/availability';
 
 /**
  * Server-side reads of the public directory (increment 2.11). Types come from
@@ -43,6 +44,43 @@ export async function listDoctors(filters: { page?: number; city?: string; speci
 
 export const getDoctor = async (id: string) => (await get<PublicDoctorDetail>(`/doctors/${encodeURIComponent(id)}`))?.data ?? null;
 export const getDoctorServices = async (id: string) => (await get<PublicService[]>(`/doctors/${encodeURIComponent(id)}/services`))?.data ?? [];
+
+/**
+ * Open times for the profile's "Next open time" block (4.11). Optional and advisory: any failure
+ * (network, timeout, 429, other non-2xx, bad body) gives null, so the profile renders without the
+ * block, and one structured warning is logged (no query, no secrets; the doctor id is public).
+ * Cached for a minute like the rest of this file: the API shares one per-IP rate limit across the
+ * directory, so an uncached call per page view could starve the directory reads. The caller drops
+ * any cached time that has since passed.
+ */
+export async function getDoctorAvailability(id: string, from: string, to: string): Promise<AvailabilitySlot[] | null> {
+  const url = new URL(`${API_URL.replace(/\/$/, '')}/doctors/${encodeURIComponent(id)}/availability`);
+  url.searchParams.set('from', from);
+  url.searchParams.set('to', to);
+  const fail = (reason: 'timeout' | 'network' | 'rate-limited' | 'http-error' | 'bad-body', status?: number) => {
+    console.warn(JSON.stringify({ event: 'doctor_availability_unavailable', reason, ...(status ? { status } : {}), doctor_id: id }));
+    return null;
+  };
+  let response: Response;
+  try {
+    response = await fetch(url, { headers: { Accept: 'application/json' }, next: { revalidate: 60 }, signal: AbortSignal.timeout(3000) });
+  } catch (e) {
+    return fail((e as Error).name === 'TimeoutError' ? 'timeout' : 'network');
+  }
+  if (response.status === 429) return fail('rate-limited', 429);
+  if (!response.ok) return fail('http-error', response.status);
+  let data: unknown;
+  try {
+    data = ((await response.json()) as { data?: unknown } | null)?.data;
+  } catch {
+    return fail('bad-body', response.status);
+  }
+  if (!Array.isArray(data)) return fail('bad-body', response.status);
+  const slots = readSlots(data);
+  // Entries came back but none is usable: the contract changed, so omit the block rather than say "none".
+  if (data.length > 0 && slots.length === 0) return fail('bad-body', response.status);
+  return slots;
+}
 
 export async function listClinics(filters: { page?: number; city?: string }) {
   const result = await get<PublicClinic[]>('/clinics', { page: filters.page, 'filter[city]': filters.city });

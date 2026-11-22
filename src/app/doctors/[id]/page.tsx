@@ -1,8 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { Suspense } from 'react';
 import { BookingNotice, DirectoryUnavailableNotice } from '@/components/Directory';
-import { DirectoryUnavailable, getDoctor, getDoctorServices, isUuid, languageName } from '@/lib/directory';
+import { nextOpenLines, NEXT_OPEN_GUIDE, NEXT_OPEN_NONE, nextOpenWindow } from '@/lib/availability';
+import { DirectoryUnavailable, getDoctor, getDoctorAvailability, getDoctorServices, isUuid, languageName } from '@/lib/directory';
 
 type Params = Promise<{ id: string }>;
 
@@ -47,6 +49,11 @@ export default async function DoctorPage({ params }: { params: Params }) {
         </dl>
       </section>
 
+      {/* Streams in after the rest of the profile; renders nothing if open times cannot be read. */}
+      <Suspense fallback={null}>
+        <NextOpenTime doctorId={id} locations={doctor.practice_locations} />
+      </Suspense>
+
       <section className="detail-section" aria-labelledby="where">
         <h2 id="where">Where to see {doctor.display_name}</h2>
         {doctor.practice_locations.length === 0 && online.length === 0 ? <p className="muted">No clinics or services listed yet.</p> : null}
@@ -82,5 +89,28 @@ function ServiceList({ services }: { services: Awaited<ReturnType<typeof getDoct
         <li key={s.id}><span>{s.name} · {s.duration_minutes} min</span><strong>{s.fee.amount === 0 ? 'Free' : s.fee.formatted}</strong></li>
       ))}
     </ul>
+  );
+}
+
+async function NextOpenTime({ doctorId, locations }: { doctorId: string; locations: { clinic_location_id: string; clinic_name: string; location_name: string }[] }) {
+  const now = new Date();
+  const range = nextOpenWindow(now);
+  const slots = await getDoctorAvailability(doctorId, range.from, range.to);
+  if (slots === null) return null;
+  const lines = nextOpenLines(slots, locations, now);
+  return (
+    <section className="detail-section" aria-labelledby="next-open">
+      <h2 id="next-open">Next open time</h2>
+      {lines.length === 0 ? (
+        <p>{NEXT_OPEN_NONE}</p>
+      ) : (
+        <ul className="plain-list next-open">
+          {lines.map((l) => (
+            <li key={l.type}><strong>{l.label}:</strong> <time dateTime={l.iso}>{l.when}</time>{l.where ? ` at ${l.where}` : ''}</li>
+          ))}
+        </ul>
+      )}
+      <p className="muted small">{NEXT_OPEN_GUIDE}</p>
+    </section>
   );
 }

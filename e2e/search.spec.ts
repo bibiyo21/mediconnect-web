@@ -196,3 +196,130 @@ test('results show the next open time as a guide (4.10)', async ({ page }) => {
   await expect(page.getByText(/^Next open time: (Today|Tomorrow|\w{3} \d{1,2} \w{3}), 9:00 AM/)).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText('(a guide; the clinic confirms)')).toBeVisible();
 });
+
+// Open-time filters (4.11). The mock answers 1 doctor when a valid open-time filter reaches it, 422 (as the API) when an invalid one does.
+const manilaDay = (offset: number) => new Date(Date.now() + 8 * 3600 * 1000 + offset * 86400 * 1000).toISOString().slice(0, 10);
+
+test('open-time filters render with plain labels and honest copy, without WCAG 2.2 AA violations or sideways scroll', async ({ page }) => {
+  await page.goto('/search');
+  await expect(page.getByRole('status')).toHaveText('2 doctors found');
+  const date = page.getByLabel('Date', { exact: true });
+  await expect(date).toHaveAttribute('type', 'date');
+  await expect(date).toHaveAttribute('min', manilaDay(0));
+  await expect(date).toHaveAttribute('max', manilaDay(29));
+  await expect(page.getByLabel('Time of day').locator('option')).toHaveText(['Any time', 'Morning (6 AM to 12 noon)', 'Afternoon (12 noon to 5 PM)', 'Evening (5 PM to 9 PM)']);
+  await expect(page.getByLabel('Sort by').locator('option')).toHaveText(['Best match', 'Soonest open time']);
+  await expect(page.getByText('Open times are a guide: booking through MediConnect is not available yet, and the clinic confirms.')).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  expect(await axe(page)).toEqual([]);
+});
+
+test('choosing a time of day searches that window, follows in the URL, and can be cleared', async ({ page }) => {
+  await page.goto('/search');
+  await expect(page.getByRole('status')).toHaveText('2 doctors found');
+  const seen = searches(page);
+  await page.getByLabel('Time of day').selectOption('morning');
+  await expect(page).toHaveURL(/\/search\?time=morning$/);
+  await expect(page.getByRole('status')).toHaveText('1 doctor found');
+  const sent = seen.at(-1)!;
+  expect([sent.searchParams.get('available_time_from'), sent.searchParams.get('available_time_to'), sent.searchParams.has('available_date')]).toEqual(['06:00', '12:00', false]);
+  await expect(page.getByText('Open times: any day, morning, 6 AM to 12 noon')).toBeVisible();
+
+  await page.getByLabel('Date', { exact: true }).fill(manilaDay(2));
+  await page.getByLabel('Sort by').selectOption('next_available');
+  await expect(page).toHaveURL(new RegExp(`date=${manilaDay(2)}&time=morning&sort=next_available$`));
+  await expect.poll(() => [seen.at(-1)!.searchParams.get('available_date'), seen.at(-1)!.searchParams.get('sort')]).toEqual([manilaDay(2), 'next_available']);
+  expect(await axe(page)).toEqual([]);
+
+  await page.getByRole('button', { name: 'Clear date and time' }).click();
+  await expect(page).toHaveURL(/\/search\?sort=next_available$/);
+  await expect(page.getByLabel('Time of day')).toHaveValue('');
+  await expect(page.getByLabel('Date', { exact: true })).toHaveValue('');
+  await expect(page.getByRole('status')).toHaveText('2 doctors found');
+});
+
+test('a shared link opens with its open-time filters applied on the server', async ({ page }) => {
+  const seen = searches(page);
+  await page.goto(`/search?date=${manilaDay(1)}&time=evening&sort=next_available`);
+  await expect(page.getByRole('status')).toHaveText('1 doctor found');
+  await expect(page.getByLabel('Date', { exact: true })).toHaveValue(manilaDay(1));
+  await expect(page.getByLabel('Time of day')).toHaveValue('evening');
+  await expect(page.getByLabel('Sort by')).toHaveValue('next_available');
+  expect(seen).toEqual([]); // rendered by the server, not repeated in the browser
+});
+
+test('invalid open-time values in the URL are ignored, not an error', async ({ page }) => {
+  const seen = searches(page);
+  for (const query of ['date=garbage&time=midnight&sort=price', 'date=2099-01-01', `date=${manilaDay(-1)}`, `date=${manilaDay(30)}`, 'date=2026-02-31&time=', 'time=morning&time=evening']) {
+    await page.goto(`/search?${query}`);
+    const repeated = query.startsWith('time=morning&time=');
+    await expect(page.getByRole('status')).toHaveText(repeated ? '1 doctor found' : '2 doctors found'); // invalid: nothing reached the API
+    await expect(page.locator('.notice--error')).toHaveCount(0);
+    await expect(page.getByLabel('Date', { exact: true })).toHaveValue('');
+    await expect(page.getByLabel('Time of day')).toHaveValue(repeated ? 'morning' : ''); // the first value wins, on server and browser alike
+    await expect(page.getByLabel('Sort by')).toHaveValue('');
+  }
+  // The browser never searched again with anything the API would refuse.
+  expect(seen.filter((u) => ['available_date', 'available_time_from', 'available_time_to'].some((k) => u.searchParams.has(k)) || (u.searchParams.has('sort') && u.searchParams.get('sort') !== 'next_available'))).toEqual([]);
+});
+
+test('a typed date outside the range is flagged, and never filters, shows as a chip or enters the URL', async ({ page }) => {
+  await page.goto('/search');
+  await expect(page.getByRole('status')).toHaveText('2 doctors found');
+  const seen = searches(page);
+  const date = page.getByLabel('Date', { exact: true });
+  await date.fill(manilaDay(45));
+  await expect(date).toHaveAttribute('aria-invalid', 'true');
+  const error = page.locator('#search-date-error');
+  await expect(error).toHaveText(/^Choose a date from today to \w{3} \d{1,2} \w{3}\.$/);
+  await expect(date).toHaveAttribute('aria-describedby', /search-date-error/);
+  await expect(page.getByText(/^Open times:/)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/search$/);
+  expect(await axe(page)).toEqual([]);
+  await date.fill(manilaDay(3));
+  await expect(date).not.toHaveAttribute('aria-invalid');
+  await expect(page).toHaveURL(new RegExp(`date=${manilaDay(3)}$`));
+  expect(seen.filter((u) => u.searchParams.get('available_date') === manilaDay(45))).toEqual([]);
+  expect(seen.at(-1)!.searchParams.get('available_date')).toBe(manilaDay(3));
+});
+
+test('"near me" combines with a time of day and soonest open time', async ({ page, context }) => {
+  await context.grantPermissions(['geolocation']);
+  await context.setGeolocation({ latitude: 14.55471, longitude: 121.02441 });
+  await page.goto('/search');
+  await expect(page.getByRole('status')).toHaveText('2 doctors found');
+  const seen = searches(page);
+  await page.getByLabel('Time of day').selectOption('evening');
+  await page.getByLabel('Sort by').selectOption('next_available');
+  await page.getByRole('button', { name: 'Doctors near me' }).click();
+  await expect(page.getByText('(1.2 km away)', { exact: false })).toBeVisible();
+  await expect(page.getByText('soonest open time first', { exact: false })).toBeVisible();
+  const sent = seen.at(-1)!;
+  expect([sent.searchParams.get('lat'), sent.searchParams.get('available_time_from'), sent.searchParams.get('available_time_to'), sent.searchParams.get('sort')]).toEqual(['14.555', '17:00', '21:00', 'next_available']);
+  expect(page.url()).not.toContain('14.5');
+});
+
+test('the back button returns to the same open-time filters', async ({ page }) => {
+  await page.goto('/search');
+  await expect(page.getByRole('status')).toHaveText('2 doctors found');
+  await page.getByLabel('Time of day').selectOption('afternoon');
+  await expect(page.getByRole('status')).toHaveText('1 doctor found');
+  await page.getByRole('link', { name: 'Dr. Ana Reyes' }).click();
+  await expect(page).toHaveURL(/\/doctors\//);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/search\?time=afternoon$/);
+  await expect(page.getByLabel('Time of day')).toHaveValue('afternoon');
+  await expect(page.getByRole('status')).toHaveText('1 doctor found');
+});
+
+test('open-time filters work without JavaScript', async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  await page.goto('/search');
+  await page.getByLabel('Time of day').selectOption('evening');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page).toHaveURL(/time=evening/);
+  await expect(page.getByText('1 doctor found')).toBeVisible();
+  await context.close();
+});

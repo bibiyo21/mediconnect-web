@@ -39,13 +39,31 @@ const hit = (overrides = {}) => ({
 });
 const second = hit({ doctor_id: '01a1ed01-0000-7000-8000-00000000d002', display_name: 'Dr. Ben Cruz', specialties: ['Cardiology'], offers_online: false, fee_from: fee(80000), next_available_at: null });
 const searchMeta = (found, extra = {}) => ({ found, next_cursor: null, took_ms: 4, cache_hit: false, degraded: false, facets: {}, ...extra });
+const manilaDay = (offset) => new Date(Date.now() + 8 * 3600 * 1000 + offset * 86400 * 1000).toISOString().slice(0, 10);
+const realDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+const hhmm = (t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+function validSearch(params) {
+  const date = params.get('available_date');
+  const from = params.get('available_time_from');
+  const to = params.get('available_time_to');
+  const sort = params.get('sort');
+  if (date !== null && !(realDate(date) && date >= manilaDay(0) && date <= manilaDay(29))) return false;
+  if ((from !== null && !hhmm(from)) || (to !== null && !hhmm(to))) return false;
+  if (from !== null && to !== null && to <= from) return false;
+  return sort === null || ['relevance', 'distance', 'fee', 'rating', 'next_available'].includes(sort);
+}
 function searchDoctors(url) {
   const q = url.searchParams.get('q') ?? '';
   if (q === 'nobody') return [200, ok([], searchMeta(0))];
   if (q === 'slow') return [200, ok([hit()], searchMeta(1, { degraded: true }))];
   if (q === 'broken') return [500, { success: false, message: 'Server error.', errors: {}, code: 'SERVER_ERROR' }];
   if (q === 'flood') return [429, { success: false, message: 'Too many requests.', errors: {}, code: 'RATE_LIMITED' }];
+  // Open times (4.11). Mirrors SearchDoctorsRequest: a real Y-m-d date from today to today + 29 (Manila), H:i times
+  // (00-23 hours), `to` after `from` when both are sent, and the sort allow-list. Anything else gets the API's 422.
+  if (!validSearch(url.searchParams)) return [422, { success: false, message: 'Validation failed', errors: {}, code: 'VALIDATION_FAILED' }];
+  const openTimes = ['available_date', 'available_time_from', 'available_time_to'].some((k) => url.searchParams.has(k));
   if (url.searchParams.has('lat')) return [200, ok([hit({ locations: [{ ...hit().locations[0], distance_km: 1.2 }] })], searchMeta(1))];
+  if (openTimes) return [200, ok([hit()], searchMeta(1))];
   if (url.searchParams.get('cursor') === 'page-2') return [200, ok([second], searchMeta(2))];
   return [200, ok([hit()], searchMeta(2, { next_cursor: 'page-2' }))];
 }
@@ -54,11 +72,44 @@ const suggestions = [
   { specialty_id: 'sp1', id: 'sub-neo', name: 'Neonatology', kind: 'SUBSPECIALTY', parent_name: 'Pediatrics', doctor_count: 1 },
 ];
 
+// Next open time on the profile (4.11). Three doctors: with times, with none, and one whose availability call fails (500).
+const DOCTOR_NONE = '01a1ed01-0000-7000-8000-00000000d003';
+const DOCTOR_BROKEN = '01a1ed01-0000-7000-8000-00000000d004';
+const doctorNone = { ...doctor, id: DOCTOR_NONE, display_name: 'Dr. Carla Lim' };
+const doctorBroken = { ...doctor, id: DOCTOR_BROKEN, display_name: 'Dr. Dan Uy' };
+// Built per request (not at startup) so a long-lived mock stays right across Manila midnight.
+const slotAt = (day, utcTime, over = {}) => ({
+  slot_id: `slot-${day}-${utcTime}`, starts_at: `${manilaDay(day)}T${utcTime}:00Z`, ends_at: `${manilaDay(day)}T${utcTime}:00Z`, local_date: manilaDay(day), timezone: 'Asia/Manila',
+  clinic_location_id: LOCATION, doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', ...over,
+});
+// Deliberately not sorted, to prove the page picks the earliest itself. 01:00Z is 9:00 AM and 07:00Z is 3:00 PM in Manila.
+const availableSlots = () => [
+  slotAt(5, '02:00'),
+  slotAt(3, '01:00'),
+  slotAt(1, '07:00', { clinic_location_id: null, doctor_service_id: 'sv2', service_name: 'Teleconsultation', consultation_type: 'ONLINE' }),
+  slotAt(9, '01:00', { clinic_location_id: null, doctor_service_id: 'sv2', service_name: 'Teleconsultation', consultation_type: 'ONLINE' }),
+];
+// Mirrors AvailabilityReader: `from` and `to` are optional (today, and from + 13 days), must be real dates,
+// and `to` may be at most 30 days after `from` (MAX_DAYS 31 minus 1); anything else gets the API's 422.
+function availability(url, id) {
+  const from = url.searchParams.get('from') ?? manilaDay(0);
+  const to = url.searchParams.get('to') ?? new Date(Date.parse(`${from}T00:00:00Z`) + 13 * 86400000).toISOString().slice(0, 10);
+  const days = realDate(from) && realDate(to) ? (Date.parse(to) - Date.parse(from)) / 86400000 : Infinity;
+  if (days > 30) return [422, { success: false, message: 'Validation failed', errors: {}, code: 'VALIDATION_FAILED' }];
+  if (id === DOCTOR_BROKEN) return [500, { success: false, message: 'Server error.', errors: {}, code: 'SERVER_ERROR' }];
+  const inWindow = (s) => s.local_date >= from && s.local_date <= to;
+  return [200, ok(id === DOCTOR ? availableSlots().filter(inWindow) : [], { advisory: true, note: 'Times can change until you reserve one.' })];
+}
+
 const routes = [
   [/^\/api\/v1\/doctors$/, (url) => (url.searchParams.get('filter[city]') === 'Nowhere' ? ok([], page(0)) : ok([doctor], page(1)))],
   [new RegExp(`^/api/v1/doctors/${DOCTOR}$`), () => ok(doctor)],
   [new RegExp(`^/api/v1/doctors/${DOCTOR}/services$`), () => ok(services)],
   [/^\/api\/v1\/clinics$/, () => ok([clinic], page(1))],
+  [new RegExp(`^/api/v1/doctors/${DOCTOR_NONE}$`), () => ok(doctorNone)],
+  [new RegExp(`^/api/v1/doctors/${DOCTOR_BROKEN}$`), () => ok(doctorBroken)],
+  [new RegExp(`^/api/v1/doctors/(${DOCTOR_NONE}|${DOCTOR_BROKEN})/services$`), () => ok(services)],
+  [new RegExp(`^/api/v1/doctors/(${DOCTOR}|${DOCTOR_NONE}|${DOCTOR_BROKEN})/availability$`), (url) => availability(url, url.pathname.split('/')[4])],
   [new RegExp(`^/api/v1/clinics/${CLINIC}$`), () => ok(clinic)],
   [new RegExp(`^/api/v1/clinics/${CLINIC}/doctors$`), () => ok([{ id: DOCTOR, display_name: 'Dr. Ana Reyes', professional_title: 'MD', primary_specialty: 'Pediatrics', location_ids: [LOCATION] }])],
   [/^\/api\/v1\/specialties$/, () => ok([{ id: 'sp1', name: 'Pediatrics', slug: 'pediatrics' }])],

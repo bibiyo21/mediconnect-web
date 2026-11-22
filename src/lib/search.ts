@@ -12,12 +12,20 @@ type DoctorQuery = NonNullable<paths['/search/doctors']['get']['parameters']['qu
 export type Mode = '' | 'IN_PERSON' | 'ONLINE';
 export type Coords = { lat: number; lng: number };
 
+/** Time of day for open times (4.11), Philippine time. */
+export type TimeOfDay = '' | 'morning' | 'afternoon' | 'evening';
+export type Sort = '' | 'next_available';
+
 export interface SearchFilters {
   q: string;
   city: string;
   mode: Mode;
   specialty: string;
   subspecialty: string;
+  /** YYYY-MM-DD, Philippine date, today .. today + 29 days; '' for any day. */
+  date: string;
+  time: TimeOfDay;
+  sort: Sort;
 }
 
 export interface SearchPage {
@@ -25,25 +33,73 @@ export interface SearchPage {
   found: number;
   nextCursor: string | null;
   degraded: boolean;
+  /** The API refused the date or time filter (422), so these results are for any day and time. */
+  availabilityIgnored?: boolean;
 }
 
 /** Radius for "near me" (D-43). */
 export const NEAR_ME_RADIUS_KM = 25;
 
-export const emptyFilters: SearchFilters = { q: '', city: '', mode: '', specialty: '', subspecialty: '' };
+export const emptyFilters: SearchFilters = { q: '', city: '', mode: '', specialty: '', subspecialty: '', date: '', time: '', sort: '' };
+
+/** The time-of-day choices and the window each sends (an open time starting at or after `from`, before `to`). */
+export const TIMES_OF_DAY: { value: Exclude<TimeOfDay, ''>; label: string; short: string; from: string; to: string }[] = [
+  { value: 'morning', label: 'Morning (6 AM to 12 noon)', short: 'morning, 6 AM to 12 noon', from: '06:00', to: '12:00' },
+  { value: 'afternoon', label: 'Afternoon (12 noon to 5 PM)', short: 'afternoon, 12 noon to 5 PM', from: '12:00', to: '17:00' },
+  { value: 'evening', label: 'Evening (5 PM to 9 PM)', short: 'evening, 5 PM to 9 PM', from: '17:00', to: '21:00' },
+];
+
+/**
+ * How many days ahead open times can be searched (the API accepts today .. today + 29).
+ * Coupled to the backend config `search.availability_days` (env SEARCH_AVAILABILITY_DAYS,
+ * backend/config/search.php, used by SearchDoctorsRequest): change both together. If the
+ * backend is shortened without this, a refused date is reported as ignored (see searchDoctors).
+ */
+export const AVAILABILITY_DAYS = 30;
+
+const DAY_MS = 86400 * 1000;
+/** Today's date in the Philippines (UTC+8, no daylight saving), YYYY-MM-DD. */
+export const manilaToday = (now: Date = new Date()) => new Date(now.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+/** The last date the API accepts for open times. */
+export const lastAvailabilityDate = (today: string) => new Date(Date.parse(`${today}T00:00:00Z`) + (AVAILABILITY_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
+
+/**
+ * A real calendar date within today .. today + 29, or '' for anything else. `today` is the
+ * Philippine date the server rendered with, so browser and server agree whatever the device clock says.
+ */
+export function validDate(value: string, today: string = manilaToday()): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
+  const at = Date.parse(`${value}T00:00:00Z`);
+  if (Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== value) return ''; // rejects 2026-02-31
+  return value >= today && value <= lastAvailabilityDate(today) ? value : '';
+}
+
+const isTime = (v: string): v is Exclude<TimeOfDay, ''> => TIMES_OF_DAY.some((t) => t.value === v);
 
 const one = (v: string | string[] | null | undefined) => ((Array.isArray(v) ? v[0] : v) ?? '').trim();
 
 /** Filters from a page URL. Coordinates are never read from or written to the URL. */
-export function filtersFromParams(params: Record<string, string | string[] | undefined>): SearchFilters {
+export function filtersFromParams(params: Record<string, string | string[] | undefined>, today: string = manilaToday()): SearchFilters {
   const mode = one(params.mode);
+  const time = one(params.time);
   return {
     q: one(params.q).slice(0, 100),
     city: one(params.city),
     mode: mode === 'IN_PERSON' || mode === 'ONLINE' ? mode : '',
     specialty: one(params.specialty),
     subspecialty: one(params.subspecialty),
+    // Unknown or out-of-range values fall back to "any", never an error.
+    date: validDate(one(params.date), today),
+    time: isTime(time) ? time : '',
+    sort: one(params.sort) === 'next_available' ? 'next_available' : '',
   };
+}
+
+/** URLSearchParams as the record filtersFromParams reads, keeping every value so the first wins, as on the server. */
+export function paramsRecord(params: URLSearchParams): Record<string, string[]> {
+  const record: Record<string, string[]> = {};
+  for (const key of new Set(params.keys())) record[key] = params.getAll(key);
+  return record;
 }
 
 /** The shareable page URL for a set of filters (no coordinates, no cursor). */
@@ -55,7 +111,7 @@ export function pageUrl(filters: SearchFilters): string {
 }
 
 /** The API query: blank values left out; coordinates only when the patient chose "near me". */
-export function apiQuery(filters: SearchFilters, options: { cursor?: string; coords?: Coords | null } = {}): DoctorQuery {
+export function apiQuery(filters: SearchFilters, options: { cursor?: string; coords?: Coords | null; today?: string } = {}): DoctorQuery {
   const query: DoctorQuery = {};
   if (filters.q) query.q = filters.q.slice(0, 100);
   if (filters.city.length >= 2) query.city = filters.city;
@@ -68,6 +124,17 @@ export function apiQuery(filters: SearchFilters, options: { cursor?: string; coo
     query.radius_km = NEAR_ME_RADIUS_KM;
     query.sort = 'distance';
   }
+  // Open times (4.11). A time of day alone means any day in the next 30; a date is checked again here
+  // because a date typed into the field can fall outside the range the field suggests.
+  const date = validDate(filters.date, options.today);
+  if (date) query.available_date = date;
+  const slot = TIMES_OF_DAY.find((t) => t.value === filters.time);
+  if (slot) {
+    query.available_time_from = slot.from;
+    query.available_time_to = slot.to;
+  }
+  // An explicit "Soonest available" wins over "near me", which otherwise sorts nearest first.
+  if (filters.sort === 'next_available') query.sort = 'next_available';
   if (options.cursor) query.cursor = options.cursor;
   return query;
 }
@@ -102,11 +169,27 @@ function readMeta(meta: unknown): Omit<SearchPage, 'doctors'> {
   return { found: Number(m.found ?? 0) || 0, nextCursor: typeof m.next_cursor === 'string' ? m.next_cursor : null, degraded: m.degraded === true };
 }
 
-export async function searchDoctors(base: string, filters: SearchFilters, options: { cursor?: string; coords?: Coords | null; signal?: AbortSignal; server?: boolean } = {}): Promise<SearchPage> {
+export async function searchDoctors(base: string, filters: SearchFilters, options: { cursor?: string; coords?: Coords | null; signal?: AbortSignal; server?: boolean; today?: string } = {}): Promise<SearchPage> {
   // Free-text queries are not cached by Next on the server: the keys are unbounded (the API caches in Redis).
-  const body = await getJson(url(base, '/search/doctors', apiQuery(filters, options)), { signal: options.signal, ...(options.server ? { cache: 'no-store' as const } : {}) });
-  return { doctors: (body.data as DoctorResult[]) ?? [], ...readMeta(body.meta) };
+  const init = { signal: options.signal, ...(options.server ? { cache: 'no-store' as const } : {}) };
+  const query = apiQuery(filters, options);
+  try {
+    const body = await getJson(url(base, '/search/doctors', query), init);
+    return { doctors: (body.data as DoctorResult[]) ?? [], ...readMeta(body.meta) };
+  } catch (e) {
+    // The API refused the open-time filter (for example its date range changed): search without it and say so.
+    const { available_date, available_time_from, available_time_to, ...rest } = query;
+    const hadAvailability = available_date !== undefined || available_time_from !== undefined || available_time_to !== undefined;
+    if (!(e instanceof SearchFailed && e.status === 422 && hadAvailability)) throw e;
+    const body = await getJson(url(base, '/search/doctors', rest), init);
+    return { doctors: (body.data as DoctorResult[]) ?? [], ...readMeta(body.meta), availabilityIgnored: true };
+  }
 }
+
+export const AVAILABILITY_IGNORED_NOTICE = 'We could not use the date or time of day for this search, so these results are for any day and time.';
+
+/** The inline error for a date outside the searchable range. */
+export const dateRangeError = (today: string) => `Choose a date from today to ${formatDay(lastAvailabilityDate(today))}.`;
 
 export async function suggestSpecialties(base: string, q: string, signal?: AbortSignal): Promise<SpecialtySuggestion[]> {
   const body = await getJson(url(base, '/search/specialties', { q: q.trim(), limit: 6 }), { signal });
@@ -148,7 +231,14 @@ export const isAbort = (e: unknown) => (e as Error | undefined)?.name === 'Abort
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const manilaDate = (d: Date) => new Date(d.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+const manilaDate = manilaToday;
+
+/** "Mon 30 Nov" for a YYYY-MM-DD date. */
+export function formatDay(date: string): string {
+  const at = new Date(`${date}T00:00:00Z`);
+  if (Number.isNaN(at.getTime())) return date;
+  return `${WEEKDAYS[at.getUTCDay()]} ${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]}`;
+}
 
 /**
  * The next open time in Philippine time (4.10): "Today, 2:30 PM", "Tomorrow,

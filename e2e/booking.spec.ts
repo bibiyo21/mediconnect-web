@@ -12,16 +12,16 @@ const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Acces
 
 const day = new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10);
 const startsAt = `${day}T01:00:00Z`; // 9:00 AM in Manila
-const slot = { slot_id: SLOT, starts_at: startsAt, ends_at: `${day}T01:20:00Z`, local_date: day, timezone: 'Asia/Manila', clinic_location_id: LOCATION, doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON' };
+const slot = { slot_id: SLOT, starts_at: startsAt, ends_at: `${day}T01:20:00Z`, local_date: day, timezone: 'Asia/Manila', clinic_location_id: LOCATION, doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
 const base = {
   id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: startsAt, ends_at: slot.ends_at, timezone: 'Asia/Manila',
   patient: { id: 'p1', first_name: LONG, last_name: LONG }, doctor: { id: DOCTOR, display_name: `Dr. ${LONG}` },
   location: { id: LOCATION, name: LONG, clinic_id: 'c1', clinic_name: `${LONG} Medical and Diagnostic Center` }, service: { id: 'sv1', name: `${LONG} consultation` },
-  payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null,
+  payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, doctor_service_mode_id: 'm1',
 };
 
 async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean; confirmed?: boolean; move?: [number, string, string, string?][] } = {}) {
-  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [] };
+  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [], moveRefused: false };
   const holdExpires = () => new Date(Date.now() + 600_000).toISOString();
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
@@ -42,8 +42,12 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
         state.signedIn = true;
         return ok({ user: { id: 'u1' }, mfa: { setup_required: false } });
       case `GET /doctors/${DOCTOR}/availability`:
-        // A move also sees a re-created service with the same name, which survives refusing the first.
-        return ok(options.confirmed ? [slot, { ...slot, slot_id: `${SLOT.slice(0, -1)}2`, starts_at: `${day}T01:30:00Z`, doctor_service_id: 'sv2', service_name: base.service.name }] : [slot]);
+        // A move offers only this service mode. The 10:00 time is another mode and must never be listed.
+        // After the server refuses the first time, the 9:00 time is gone.
+        if (!options.confirmed) return ok([slot]);
+        const later = { ...slot, slot_id: `${SLOT.slice(0, -1)}2`, starts_at: `${day}T01:30:00Z` };
+        const otherMode = { ...slot, slot_id: `${SLOT.slice(0, -1)}3`, starts_at: `${day}T02:00:00Z`, doctor_service_id: 'sv2', doctor_service_mode_id: 'm2', service_name: 'Other service' };
+        return ok(state.moveRefused ? [later, otherMode] : [slot, later, otherMode]);
       case 'GET /patients/me/dependents':
         return ok([{ id: 'dep1', first_name: LONG, last_name: LONG }]);
       case 'POST /availability/holds':
@@ -62,6 +66,7 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
         return ok({ ...appointment, ...(options.confirmed ? { status: 'CONFIRMED', hold_expires_at: null } : {}), history: [], allowed_actions: state.cancelled ? [] : options.confirmed ? ['cancel', 'reschedule'] : ['cancel'] });
       case `POST /appointments/${APPOINTMENT}/reschedule`: {
         const refusal = state.move.shift();
+        if (refusal) state.moveRefused = true;
         return refusal ? fail(...refusal) : ok(appointment);
       }
       case 'DELETE /availability/holds/r1':
@@ -180,9 +185,10 @@ test('move an appointment: a refusal is explained, then a new time is confirmed'
   await checkPage(page);
   await page.getByRole('button', { name: 'Confirm new time' }).click();
   await expect(page.getByText('That time is for a different service.', { exact: false })).toBeVisible();
-  // The refused service is gone from the list.
+  // The refused time is gone and a time of another service mode is never listed.
   await expect(page.getByRole('button', { name: '9:30 AM' })).toBeVisible();
   await expect(page.getByRole('button', { name: '9:00 AM' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '10:00 AM' })).toHaveCount(0);
   await checkPage(page);
   await toConfirm('9:30 AM');
   await page.getByRole('button', { name: 'Confirm new time' }).press('Enter');

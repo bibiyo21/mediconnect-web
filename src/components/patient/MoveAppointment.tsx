@@ -33,14 +33,9 @@ type Props = {
   onClose: (result?: Result, reload?: boolean) => void | Promise<void>;
 };
 
-/**
- * Same kind of visit at the same place; the same service when it is listed (a service edit gives it a new id).
- * Otherwise every service there is a guess (`fallback`). Services the server refused are left out.
- */
-function movable(slots: AvailabilitySlot[], a: AppointmentDetail, refused: string[]) {
-  const here = slots.filter((s) => s.consultation_type === a.consultation_type && (s.clinic_location_id ?? null) === (a.location?.id ?? null) && !refused.includes(s.doctor_service_id));
-  const same = here.filter((s) => s.doctor_service_id === a.service.id || s.service_name === a.service.name);
-  return same.length > 0 ? { list: same, fallback: false } : { list: here, fallback: here.length > 0 };
+/** Only times of the same service mode (the server's `doctor_service_mode_id`) at the same place. */
+function movable(slots: AvailabilitySlot[], a: AppointmentDetail) {
+  return slots.filter((s) => s.doctor_service_mode_id === a.doctor_service_mode_id && (s.clinic_location_id ?? null) === (a.location?.id ?? null));
 }
 
 export function MoveAppointment({ appointment: a, onClose }: Props) {
@@ -53,7 +48,6 @@ export function MoveAppointment({ appointment: a, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   // An unanswered move: the hold must not be released until it is settled.
   const [moveUnknown, setMoveUnknown] = useState(false);
-  const [refused, setRefused] = useState<string[]>([]);
   const moveSent = useRef(false);
   const { holdUnknown, requestHold } = useHoldRequest();
   const moveKey = useIdempotencyKey();
@@ -151,8 +145,6 @@ export function MoveAppointment({ appointment: a, onClose }: Props) {
       const refusal = error instanceof ApiError && error.reasonCode ? REFUSALS[error.reasonCode] : undefined;
       const gone = error instanceof ApiError && (error.code === 'SLOT_UNAVAILABLE' || error.status === 404);
       if (refusal) {
-        const service = slot?.doctor_service_id;
-        if (error instanceof ApiError && error.reasonCode === 'reschedule_other_service' && service) setRefused((ids) => [...ids, service]);
         if (refusal.again) startAgain(refusal.text);
         else await onClose({ tone: 'error', text: refusal.text });
       } else if (gone && moveUnknown) {
@@ -165,7 +157,7 @@ export function MoveAppointment({ appointment: a, onClose }: Props) {
     }
   };
 
-  const { list, fallback } = movable(Array.isArray(slots) ? slots : [], a, refused);
+  const list = movable(Array.isArray(slots) ? slots : [], a);
   const slot = list.find((s) => s.slot_id === slotId) ?? null;
   const place = a.location ? `${a.location.clinic_name}, ${a.location.name}` : 'Online';
 
@@ -199,8 +191,7 @@ export function MoveAppointment({ appointment: a, onClose }: Props) {
   return (
     <section className="booking" aria-labelledby="move">
       <h2 id="move" ref={heading} tabIndex={-1}>Move this appointment</h2>
-      <p className="muted small">Choose a new time with the same doctor{fallback ? '' : ', service'} and place. Times are in Philippine time and can change until you hold one. Your current time stays booked until you confirm.</p>
-      {fallback ? <p className="notice notice--warning" role="note">We could not tell which times are for your service; the clinic&apos;s other times here are shown and may be refused.</p> : null}
+      <p className="muted small">Choose a new time with the same doctor, service and place. Times are in Philippine time and can change until you hold one. Your current time stays booked until you confirm.</p>
       {message ? <Notice tone="error">{message}</Notice> : null}
       {slots === 'loading' ? <p role="status" className="muted">Loading times…</p> : null}
       {slots === 'error' ? (

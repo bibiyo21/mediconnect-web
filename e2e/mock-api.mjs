@@ -80,14 +80,14 @@ const doctorBroken = { ...doctor, id: DOCTOR_BROKEN, display_name: 'Dr. Dan Uy' 
 // Built per request (not at startup) so a long-lived mock stays right across Manila midnight.
 const slotAt = (day, utcTime, over = {}) => ({
   slot_id: `slot-${day}-${utcTime}`, starts_at: `${manilaDay(day)}T${utcTime}:00Z`, ends_at: `${manilaDay(day)}T${utcTime}:00Z`, local_date: manilaDay(day), timezone: 'Asia/Manila',
-  clinic_location_id: LOCATION, doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', ...over,
+  clinic_location_id: LOCATION, doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'mode-sv1', ...over,
 });
 // Deliberately not sorted, to prove the page picks the earliest itself. 01:00Z is 9:00 AM and 07:00Z is 3:00 PM in Manila.
 const availableSlots = () => [
   slotAt(5, '02:00'),
   slotAt(3, '01:00'),
-  slotAt(1, '07:00', { clinic_location_id: null, doctor_service_id: 'sv2', service_name: 'Teleconsultation', consultation_type: 'ONLINE' }),
-  slotAt(9, '01:00', { clinic_location_id: null, doctor_service_id: 'sv2', service_name: 'Teleconsultation', consultation_type: 'ONLINE' }),
+  slotAt(1, '07:00', { clinic_location_id: null, doctor_service_id: 'sv2', service_name: 'Teleconsultation', consultation_type: 'ONLINE', doctor_service_mode_id: 'mode-sv2' }),
+  slotAt(9, '01:00', { clinic_location_id: null, doctor_service_id: 'sv2', service_name: 'Teleconsultation', consultation_type: 'ONLINE', doctor_service_mode_id: 'mode-sv2' }),
 ];
 // Mirrors AvailabilityReader: `from` and `to` are optional (today, and from + 13 days), must be real dates,
 // and `to` may be at most 30 days after `from` (MAX_DAYS 31 minus 1); anything else gets the API's 422.

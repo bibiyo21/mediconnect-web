@@ -18,8 +18,8 @@ vi.mock('next/navigation', () => ({
 }));
 
 const inTwoDays = new Date(Date.now() + 2 * 86400_000).toISOString();
-const slot = { slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, local_date: inTwoDays.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON' };
-const appointment = { id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: inTwoDays, ends_at: inTwoDays, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: DOCTOR, display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: new Date(Date.now() + 600_000).toISOString(), cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null as string | null, needs_rescheduling: false, checked_in_at: null, history: [], allowed_actions: ['cancel'] };
+const slot = { slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, local_date: inTwoDays.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
+const appointment = { id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: inTwoDays, ends_at: inTwoDays, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: DOCTOR, display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: new Date(Date.now() + 600_000).toISOString(), cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null as string | null, needs_rescheduling: false, checked_in_at: null, history: [], allowed_actions: ['cancel'], doctor_service_mode_id: 'm1' };
 
 type Reply = [number, object] | 'network';
 const ok = (data: unknown, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
@@ -400,7 +400,6 @@ describe('moving an appointment', () => {
   const offer = (...slots: object[]) => {
     routes[`GET /doctors/${DOCTOR}/availability`] = [ok(slots.map((s, i) => ({ ...slot, slot_id: `s${i}`, starts_at: later, local_date: later.slice(0, 10), ...s })))];
   };
-  const FALLBACK = /could not tell which times are for your service/;
 
   it('leaves out other places, even on the same day', async () => {
     offer({}, { clinic_location_id: 'l2', service_name: 'Elsewhere' });
@@ -409,25 +408,23 @@ describe('moving an appointment', () => {
     expect(screen.queryByRole('group', { name: /Elsewhere/ })).toBeNull();
   });
 
-  it('matches a re-created service by name and leaves other services out', async () => {
-    offer({ doctor_service_id: 'new-id' }, { doctor_service_id: 'sv9', service_name: 'Other service' });
+  it('offers only times of the same service mode', async () => {
+    offer({ doctor_service_mode_id: 'm1' }, { doctor_service_mode_id: 'm2', service_name: 'Other service' });
     await open();
-    expect(await screen.findByRole('group', { name: /^Consultation at/ })).toBeTruthy();
+    expect(await screen.findAllByRole('button', { name: formatTime(later) })).toHaveLength(1);
     expect(screen.queryByRole('group', { name: /Other service/ })).toBeNull();
-    expect(screen.queryByText(FALLBACK)).toBeNull();
   });
 
-  it('labels the fallback and drops a service the server refused', async () => {
-    offer({ doctor_service_id: 'sv9', service_name: 'Other service' });
+  it('reloads the times after the server refuses a time for another service', async () => {
+    offer({});
     routes[move] = [refuse(409, 'INVALID_STATE_TRANSITION', 'x', 'reschedule_other_service')];
     await open();
-    expect(await screen.findByText(FALLBACK)).toBeTruthy();
     await pick();
     await press('Hold this time');
     await press('Confirm new time');
-    expect(await screen.findByText(/No other times are listed/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: formatTime(later) })).toBeNull();
-    expect(screen.queryByText(FALLBACK)).toBeNull();
+    expect(await screen.findByText(/different service/)).toBeTruthy();
+    expect(sent('GET /doctors/' + DOCTOR + '/availability')).toHaveLength(2);
+    expect(await screen.findByRole('button', { name: formatTime(later) })).toBeTruthy();
   });
 
   it.each([

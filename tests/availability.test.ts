@@ -5,7 +5,7 @@ import { earliestByType, NEXT_OPEN_NONE, nextOpenLines, nextOpenWindow, readSlot
 const now = new Date('2026-11-22T02:00:00Z');
 const slot = (starts_at: string, over: Partial<AvailabilitySlot> = {}): AvailabilitySlot => ({
   slot_id: starts_at, starts_at, ends_at: starts_at, local_date: starts_at.slice(0, 10), timezone: 'Asia/Manila',
-  clinic_location_id: 'loc1', doctor_service_id: 's1', service_name: 'Consultation', consultation_type: 'IN_PERSON', ...over,
+  clinic_location_id: 'loc1', doctor_service_id: 's1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1', ...over,
 });
 const places = [{ clinic_location_id: 'loc1', clinic_name: 'Santos Family Clinic', location_name: 'Makati branch' }];
 

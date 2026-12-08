@@ -20,8 +20,8 @@ const base = {
   payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null,
 };
 
-async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean } = {}) {
-  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false };
+async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean; confirmed?: boolean; move?: [number, string, string, string?][] } = {}) {
+  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [] };
   const holdExpires = () => new Date(Date.now() + 600_000).toISOString();
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
@@ -42,7 +42,8 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
         state.signedIn = true;
         return ok({ user: { id: 'u1' }, mfa: { setup_required: false } });
       case `GET /doctors/${DOCTOR}/availability`:
-        return ok([slot]);
+        // A move also sees a re-created service with the same name, which survives refusing the first.
+        return ok(options.confirmed ? [slot, { ...slot, slot_id: `${SLOT.slice(0, -1)}2`, starts_at: `${day}T01:30:00Z`, doctor_service_id: 'sv2', service_name: base.service.name }] : [slot]);
       case 'GET /patients/me/dependents':
         return ok([{ id: 'dep1', first_name: LONG, last_name: LONG }]);
       case 'POST /availability/holds':
@@ -58,7 +59,13 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
       case 'GET /appointments':
         return ok([appointment], 200, { next_cursor: null });
       case `GET /appointments/${APPOINTMENT}`:
-        return ok({ ...appointment, history: [], allowed_actions: state.cancelled ? [] : ['cancel'] });
+        return ok({ ...appointment, ...(options.confirmed ? { status: 'CONFIRMED', hold_expires_at: null } : {}), history: [], allowed_actions: state.cancelled ? [] : options.confirmed ? ['cancel', 'reschedule'] : ['cancel'] });
+      case `POST /appointments/${APPOINTMENT}/reschedule`: {
+        const refusal = state.move.shift();
+        return refusal ? fail(...refusal) : ok(appointment);
+      }
+      case 'DELETE /availability/holds/r1':
+        return ok({ reservation_id: 'r1', status: 'RELEASED' });
       case `POST /appointments/${APPOINTMENT}/cancel`:
         state.cancelled = true;
         return ok(appointment);
@@ -157,4 +164,29 @@ test('a signed-out visitor returns to the appointment after signing in', async (
   await page.getByLabel('Password').fill('synthetic-pass-1');
   await page.getByLabel('Password').press('Enter');
   await expect(page).toHaveURL(new RegExp(`/account/appointments/${APPOINTMENT}$`));
+});
+
+test('move an appointment: a refusal is explained, then a new time is confirmed', async ({ page }) => {
+  const api = await mockApi(page, { signedIn: true, confirmed: true, move: [[409, 'INVALID_STATE_TRANSITION', 'x', 'reschedule_other_service']] });
+  await page.goto(`/account/appointments/${APPOINTMENT}`);
+  const toConfirm = async (time = '9:00 AM') => {
+    await page.getByRole('button', { name: time }).click();
+    await page.getByRole('button', { name: 'Hold this time' }).click();
+    await expect(page.getByRole('heading', { name: 'Check the new time' })).toBeFocused();
+  };
+  await page.getByRole('button', { name: 'Move appointment' }).click({ timeout: 15_000 });
+  await expect(page.getByRole('heading', { name: 'Move this appointment' })).toBeFocused();
+  await toConfirm();
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Confirm new time' }).click();
+  await expect(page.getByText('That time is for a different service.', { exact: false })).toBeVisible();
+  // The refused service is gone from the list.
+  await expect(page.getByRole('button', { name: '9:30 AM' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '9:00 AM' })).toHaveCount(0);
+  await checkPage(page);
+  await toConfirm('9:30 AM');
+  await page.getByRole('button', { name: 'Confirm new time' }).press('Enter');
+  await expect(page.getByText('Your appointment was moved to', { exact: false })).toBeVisible();
+  await checkPage(page);
+  expect(new Set(api.keys.filter(Boolean)).size).toBe(4);
 });

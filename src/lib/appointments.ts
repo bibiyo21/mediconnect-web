@@ -1,7 +1,7 @@
 /** Booking and appointment helpers (W2, backend 6.1). The server decides fees, states and allowed actions. */
 import type { components } from '@mediconnect/api-types';
 import { useState } from 'react';
-import { ApiError } from './api';
+import { ApiError, post, type PostData } from './api';
 
 export type Appointment = components['schemas']['AppointmentResource'];
 export type AppointmentDetail = components['schemas']['AppointmentDetailResource'];
@@ -54,12 +54,13 @@ export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, n
 }
 
 /**
- * Whether a retry must reuse the Idempotency-Key: the outcome is unknown (network, 5xx) or the
- * server released the key (busy). Any other answer is replayed for 48 hours, so it needs a new key.
+ * Whether a retry must reuse the Idempotency-Key: the outcome is unknown (network, 5xx), the server
+ * released the key (busy), or it answered before looking at the key (401, 419, 429), which says nothing
+ * about an earlier request. Any other answer is replayed for 48 hours, so it needs a new key.
  */
 export function keepsKey(error: unknown): boolean {
   if (!(error instanceof ApiError)) return true;
-  return error.status >= 500 || error.code === 'CONCURRENT_MODIFICATION' || error.code === 'IDEMPOTENCY_IN_PROGRESS';
+  return error.status >= 500 || [401, 419, 429].includes(error.status) || error.code === 'CONCURRENT_MODIFICATION' || error.code === 'IDEMPOTENCY_IN_PROGRESS';
 }
 
 /** True when we cannot know if the server did the work. */
@@ -81,4 +82,32 @@ export function useIdempotencyKey() {
     };
   });
   return store;
+}
+
+/** The request may still have done its work, or be doing it now. */
+export const inDoubt = (error: unknown) => outcomeUnknown(error) || (error instanceof ApiError && error.code === 'IDEMPOTENCY_IN_PROGRESS');
+
+export type Hold = PostData<'/availability/holds'>;
+export const HOLD_ENDED = 'Your hold on this time has ended. Please choose a time again.';
+export const UNKNOWN_HOLD = 'We do not know whether the time was held. Press "Try again"; it will not hold it twice.';
+
+/** Asks for a temporary hold. An unanswered one locks the choice, so the same request is the only one that can be resent. */
+export function useHoldRequest() {
+  const [holdUnknown, setHoldUnknown] = useState(false);
+  const key = useIdempotencyKey();
+  const requestHold = async (body: { slot_id: string; patient_profile_id?: string }): Promise<Hold> => {
+    try {
+      const data = await post('/availability/holds', body, { idempotencyKey: key.keyFor(JSON.stringify(body)) });
+      key.settle();
+      setHoldUnknown(false);
+      return data;
+    } catch (error) {
+      key.settle(error);
+      // A taken time or a validation refusal is final; any other (429, 419) says nothing about the earlier request.
+      if (error instanceof ApiError && (error.code === 'SLOT_UNAVAILABLE' || error.status === 422)) setHoldUnknown(false);
+      else if (inDoubt(error)) setHoldUnknown(true);
+      throw error;
+    }
+  };
+  return { holdUnknown, requestHold };
 }

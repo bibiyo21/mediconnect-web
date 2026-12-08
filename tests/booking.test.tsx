@@ -4,7 +4,7 @@ import { AppointmentList } from '@/components/patient/AppointmentList';
 import { AppointmentView } from '@/components/patient/AppointmentView';
 import { BookingFlow } from '@/components/patient/BookingFlow';
 import { ApiError } from '@/lib/api';
-import { formatFee, keepsKey, unpaidMessage } from '@/lib/appointments';
+import { formatFee, formatTime, keepsKey, unpaidMessage } from '@/lib/appointments';
 import { afterSignIn, signInHref, withNext } from '@/lib/next';
 import { SessionProvider } from '@/lib/session';
 
@@ -74,7 +74,8 @@ describe('helpers', () => {
     expect(keepsKey(new ApiError(503, 'x'))).toBe(true);
     expect(keepsKey(new ApiError(409, 'x', {}, 'CONCURRENT_MODIFICATION'))).toBe(true);
     expect(keepsKey(new ApiError(409, 'x', {}, 'SLOT_UNAVAILABLE'))).toBe(false);
-    expect(keepsKey(new ApiError(429, 'x'))).toBe(false);
+    for (const status of [401, 419, 429]) expect(keepsKey(new ApiError(status, 'x'))).toBe(true);
+    expect(keepsKey(new ApiError(403, 'x'))).toBe(false);
   });
 
   it('only returns to our own pages after sign-in', () => {
@@ -213,6 +214,18 @@ describe('booking', () => {
     expect(second).toEqual(first);
   });
 
+  it('keeps the hold key when a retry of an unanswered hold is throttled', async () => {
+    routes['POST /availability/holds'] = ['network', refuse(429, 'RATE_LIMITED', 'x'), routes['POST /availability/holds'][0]];
+    flow();
+    await press('Hold this time');
+    await screen.findByText(/do not know whether the time was held/);
+    await press('Try again');
+    await screen.findByText(/Too many attempts/);
+    await press('Try again');
+    await screen.findByRole('heading', { name: 'Check and book' });
+    expect(new Set(sent('POST /availability/holds').map((c) => c.key)).size).toBe(1);
+  });
+
   it('asks a signed-out visitor to sign in and come back', async () => {
     routes['GET /auth/me'] = [refuse(401, 'UNAUTHENTICATED', 'Unauthenticated.')];
     flow();
@@ -306,5 +319,208 @@ describe('list', () => {
     await press('Try again');
     expect(await screen.findByText(/Reference MCBBB/)).toBeTruthy();
     expect(screen.getByText(/Reference MCAAA/)).toBeTruthy();
+  });
+});
+
+describe('moving an appointment', () => {
+  const NEW = '01a1ed01-0000-7000-8000-0000000005a2';
+  const later = new Date(Date.now() + 3 * 86400_000).toISOString();
+  const confirmed = { ...appointment, status: 'CONFIRMED', allowed_actions: ['cancel', 'reschedule'] };
+  const move = `POST /appointments/${APPOINTMENT}/reschedule`;
+
+  beforeEach(() => {
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok(confirmed)];
+    routes[`GET /doctors/${DOCTOR}/availability`] = [ok([
+      { ...slot, slot_id: NEW, starts_at: later, local_date: later.slice(0, 10) },
+      { ...slot, slot_id: 'elsewhere', clinic_location_id: 'l2' },
+    ])];
+    routes['DELETE /availability/holds/r1'] = [ok({ reservation_id: 'r1', status: 'RELEASED' })];
+  });
+
+  const toConfirm = async () => {
+    render(<SessionProvider><AppointmentView id={APPOINTMENT} /></SessionProvider>);
+    await press('Move appointment');
+    fireEvent.click(await screen.findByRole('button', { name: formatTime(later) }));
+    await press('Hold this time');
+    await screen.findByRole('heading', { name: 'Check the new time' });
+  };
+
+  it('is offered only when the server allows it', async () => {
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment)];
+    render(<SessionProvider><AppointmentView id={APPOINTMENT} /></SessionProvider>);
+    await screen.findByRole('button', { name: 'Cancel appointment' });
+    expect(screen.queryByRole('button', { name: 'Move appointment' })).toBeNull();
+  });
+
+  it('lists only times at the same place, holds for the same patient and retries with the same key', async () => {
+    routes[move] = ['network', ok({ ...confirmed, starts_at: later })];
+    await toConfirm();
+    expect(sent('POST /availability/holds')[0].body).toEqual({ slot_id: NEW, patient_profile_id: 'p1' });
+    await press('Confirm new time');
+    expect(await screen.findByText(/do not know whether your appointment was moved/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Choose another time' }) as HTMLButtonElement).disabled).toBe(true);
+    await press('Confirm new time');
+    expect(await screen.findByText(/Your appointment was moved to/)).toBeTruthy();
+    const posts = sent(move);
+    expect(posts[1].key).toBe(posts[0].key);
+    expect(posts[0].body).toEqual({ reservation_id: 'r1' });
+  });
+
+  it.each([
+    ['reschedule_patient_only', /Only the patient or their guardian/],
+    ['reschedule_not_confirmed', /Only a confirmed appointment/],
+    ['reschedule_started', /already started/],
+    ['reschedule_window_closed', /too close to the visit/],
+    ['reschedule_other_patient', /different patient/],
+    ['reschedule_other_service', /different service/],
+    ['reschedule_price_differs', /fee for this service has changed/],
+  ])('explains %s and releases the new hold', async (code, text) => {
+    routes[move] = [refuse(409, 'INVALID_STATE_TRANSITION', 'x', code)];
+    await toConfirm();
+    await press('Confirm new time');
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(sent('DELETE /availability/holds/r1')).toHaveLength(1);
+  });
+
+  it('goes back to the times when the new one was taken', async () => {
+    routes[move] = [refuse(409, 'SLOT_UNAVAILABLE', 'That time was just taken.')];
+    await toConfirm();
+    await press('Confirm new time');
+    expect(await screen.findByText('That time was just taken.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Move this appointment' })).toBeTruthy();
+  });
+
+  const RELEASE = 'DELETE /availability/holds/r1';
+  const open = async () => {
+    render(<SessionProvider><AppointmentView id={APPOINTMENT} /></SessionProvider>);
+    await press('Move appointment');
+  };
+  const pick = async () => fireEvent.click(await screen.findByRole('button', { name: formatTime(later) }));
+  const loads = () => sent(`GET /appointments/${APPOINTMENT}`).length;
+  const offer = (...slots: object[]) => {
+    routes[`GET /doctors/${DOCTOR}/availability`] = [ok(slots.map((s, i) => ({ ...slot, slot_id: `s${i}`, starts_at: later, local_date: later.slice(0, 10), ...s })))];
+  };
+  const FALLBACK = /could not tell which times are for your service/;
+
+  it('leaves out other places, even on the same day', async () => {
+    offer({}, { clinic_location_id: 'l2', service_name: 'Elsewhere' });
+    await open();
+    expect(await screen.findAllByRole('button', { name: formatTime(later) })).toHaveLength(1);
+    expect(screen.queryByRole('group', { name: /Elsewhere/ })).toBeNull();
+  });
+
+  it('matches a re-created service by name and leaves other services out', async () => {
+    offer({ doctor_service_id: 'new-id' }, { doctor_service_id: 'sv9', service_name: 'Other service' });
+    await open();
+    expect(await screen.findByRole('group', { name: /^Consultation at/ })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: /Other service/ })).toBeNull();
+    expect(screen.queryByText(FALLBACK)).toBeNull();
+  });
+
+  it('labels the fallback and drops a service the server refused', async () => {
+    offer({ doctor_service_id: 'sv9', service_name: 'Other service' });
+    routes[move] = [refuse(409, 'INVALID_STATE_TRANSITION', 'x', 'reschedule_other_service')];
+    await open();
+    expect(await screen.findByText(FALLBACK)).toBeTruthy();
+    await pick();
+    await press('Hold this time');
+    await press('Confirm new time');
+    expect(await screen.findByText(/No other times are listed/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: formatTime(later) })).toBeNull();
+    expect(screen.queryByText(FALLBACK)).toBeNull();
+  });
+
+  it.each([
+    [refuse(409, 'SLOT_UNAVAILABLE', 'That time was just taken.')],
+    [refuse(403, 'FORBIDDEN', 'Not allowed.')],
+    [refuse(404, 'NOT_FOUND', 'Appointment not found.')],
+  ])('releases the new hold on a refusal without a reason code', async (reply) => {
+    routes[move] = [reply];
+    await toConfirm();
+    await press('Confirm new time');
+    await screen.findByRole('heading', { name: 'Move this appointment' });
+    expect(sent(RELEASE)).toHaveLength(1);
+  });
+
+  it('uses a new move key for a new hold', async () => {
+    routes[move] = [refuse(409, 'SLOT_UNAVAILABLE', 'Taken.'), ok(confirmed)];
+    await toConfirm();
+    await press('Confirm new time');
+    await pick();
+    await press('Hold this time');
+    await press('Confirm new time');
+    await screen.findByText(/Your appointment was moved to/);
+    const [first, second] = sent(move);
+    expect(second.key).not.toBe(first.key);
+  });
+
+  it.each([
+    [refuse(409, 'CONCURRENT_MODIFICATION', 'Busy.')],
+    [refuse(429, 'RATE_LIMITED', 'x')],
+    [refuse(419, 'CSRF', 'x')],
+  ])('keeps the hold and the key when the answer is not final', async (reply) => {
+    routes[move] = ['network', reply, ok(confirmed)];
+    await toConfirm();
+    await press('Confirm new time');
+    await screen.findByText(/do not know whether your appointment was moved/);
+    await press('Confirm new time');
+    await waitFor(() => expect(sent(move)).toHaveLength(2));
+    await press('Confirm new time');
+    await screen.findByText(/Your appointment was moved to/);
+    expect(new Set(sent(move).map((c) => c.key)).size).toBe(1);
+    expect(sent(RELEASE)).toHaveLength(0);
+  });
+
+  it('asks to check the time when an unanswered move then finds the hold used', async () => {
+    routes[move] = ['network', refuse(409, 'SLOT_UNAVAILABLE', 'Your hold has ended or was already used.')];
+    await toConfirm();
+    await press('Confirm new time');
+    await screen.findByText(/do not know whether your appointment was moved/);
+    await press('Confirm new time');
+    expect(await screen.findByText(/Check the time shown below/)).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Move this appointment' })).toBeNull();
+    expect(loads()).toBe(2);
+  });
+
+  it('says released after "Choose another time"', async () => {
+    await toConfirm();
+    await press('Choose another time');
+    expect(await screen.findByText('The new time was released. Your appointment has not changed.')).toBeTruthy();
+    expect(sent(RELEASE)).toHaveLength(1);
+  });
+
+  it('does not say released when the release failed', async () => {
+    routes[RELEASE] = ['network'];
+    await toConfirm();
+    await press('Choose another time');
+    expect(await screen.findByText(/will be freed automatically at .*Philippine time.*has not changed/)).toBeTruthy();
+    expect(screen.queryByText(/was released/)).toBeNull();
+  });
+
+  it('keeps the current time without reloading when no move was sent', async () => {
+    await open();
+    await press('Keep current time');
+    expect(await screen.findByRole('button', { name: 'Move appointment' })).toBeTruthy();
+    expect(loads()).toBe(1);
+  });
+
+  it('reloads on "Keep current time" after a move was sent', async () => {
+    routes[move] = [refuse(409, 'SLOT_UNAVAILABLE', 'Taken.')];
+    await toConfirm();
+    await press('Confirm new time');
+    await press('Keep current time');
+    await waitFor(() => expect(loads()).toBe(2));
+  });
+
+  it('gives back an unanswered hold on "Keep current time"', async () => {
+    routes['POST /availability/holds'] = ['network', routes['POST /availability/holds'][0]];
+    await open();
+    await pick();
+    await press('Hold this time');
+    await screen.findByText(/do not know whether the time was held/);
+    await press('Keep current time');
+    await waitFor(() => expect(sent(RELEASE)).toHaveLength(1));
+    const [first, second] = sent('POST /availability/holds');
+    expect(second).toEqual(first);
   });
 });

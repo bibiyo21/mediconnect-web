@@ -7,24 +7,20 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SlotPicker } from '@/components/patient/SlotPicker';
 import { Button, Notice, SelectField } from '@/components/ui';
-import { ApiError, del, get, post, userMessage, type PostData } from '@/lib/api';
-import { formatDate, formatFee, formatTime, formatWhen, outcomeUnknown, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type Appointment, type Dependent } from '@/lib/appointments';
-import { NEXT_OPEN_DAYS, nextOpenWindow, readSlots, type AvailabilitySlot } from '@/lib/availability';
+import { ApiError, del, get, post, userMessage } from '@/lib/api';
+import { formatFee, formatWhen, HOLD_ENDED, inDoubt, STATUS_LABELS, UNKNOWN_HOLD, unpaidMessage, useHoldRequest, useIdempotencyKey, type Appointment, type Dependent, type Hold } from '@/lib/appointments';
+import { NEXT_OPEN_DAYS, nextOpenWindow, openSlots, type AvailabilitySlot } from '@/lib/availability';
 import { signInHref, withNext } from '@/lib/next';
 import { useSession } from '@/lib/session';
 
 type Service = { id: string; name: string; minutes: number; fee: string };
 type Location = { id: string; label: string };
 type Props = { doctorId: string; doctorName: string; services: Service[]; locations: Location[] };
-type Hold = PostData<'/availability/holds'>;
 
-const HOLD_ENDED = 'Your hold on this time has ended. Please choose a time again.';
-const UNKNOWN_HOLD = 'We do not know whether the time was held. Press "Try again"; it will not hold it twice.';
 const CHECK_MINE = 'Check My appointments before booking again.';
 const unknownBooking = (button: string) => `We do not know whether your booking was made. Press "${button}" again (it will not book twice), or check My appointments.`;
-/** The request may still have done its work, or be doing it now. */
-const inDoubt = (error: unknown) => outcomeUnknown(error) || (error instanceof ApiError && error.code === 'IDEMPOTENCY_IN_PROGRESS');
 
 export function BookingFlow(props: Props) {
   const { status, account } = useSession();
@@ -46,12 +42,10 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const [booked, setBooked] = useState<Appointment | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // An unanswered hold locks the choice, so the same request is the only one that can be resent.
-  const [holdUnknown, setHoldUnknown] = useState(false);
   // An unanswered booking: it must be settled before the time can be called released.
   const [bookUnknown, setBookUnknown] = useState(false);
   const [releaseBlocked, setReleaseBlocked] = useState(false);
-  const holdKey = useIdempotencyKey();
+  const { holdUnknown, requestHold } = useHoldRequest();
   const bookKey = useIdempotencyKey();
   const stepHeading = useRef<HTMLHeadingElement>(null);
   const signedIn = status === 'signedIn';
@@ -59,9 +53,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const loadSlots = useCallback(async () => {
     try {
       const data = await get('/doctors/{doctorId}/availability', { params: { doctorId }, query: nextOpenWindow() });
-      const now = Date.now();
       // In-person only: the server refuses online bookings for now.
-      setSlots(readSlots(data).filter((s) => s.consultation_type === 'IN_PERSON' && Date.parse(s.starts_at) > now).sort((a, b) => a.starts_at.localeCompare(b.starts_at)));
+      setSlots(openSlots(data).filter((s) => s.consultation_type === 'IN_PERSON'));
     } catch {
       setSlots('error');
     }
@@ -117,25 +110,12 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const holdTime = async (slot: AvailabilitySlot) => {
     setBusy(true);
     setMessage(null);
-    const body = { slot_id: slot.slot_id, ...(patientId ? { patient_profile_id: patientId } : {}) };
     try {
-      const data = await post('/availability/holds', body, { idempotencyKey: holdKey.keyFor(JSON.stringify(body)) });
-      holdKey.settle();
-      setHoldUnknown(false);
-      setHold(data);
+      setHold(await requestHold({ slot_id: slot.slot_id, ...(patientId ? { patient_profile_id: patientId } : {}) }));
     } catch (error) {
-      holdKey.settle(error);
-      if (error instanceof ApiError && error.code === 'SLOT_UNAVAILABLE') {
-        setHoldUnknown(false);
-        startAgain(error.message);
-      } else if (inDoubt(error)) {
-        setHoldUnknown(true);
-        setMessage(UNKNOWN_HOLD);
-      } else {
-        // A validation refusal is final; any other (429, 419) says nothing about the earlier request.
-        if (error instanceof ApiError && error.status === 422) setHoldUnknown(false);
-        fail(error);
-      }
+      if (error instanceof ApiError && error.code === 'SLOT_UNAVAILABLE') startAgain(error.message);
+      else if (inDoubt(error)) setMessage(UNKNOWN_HOLD);
+      else fail(error);
     } finally {
       setBusy(false);
     }
@@ -255,13 +235,6 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     );
   }
 
-  const dates = [...new Set(list.map((s) => s.local_date))];
-  const day = dates.includes(date) ? date : (slot?.local_date ?? dates[0] ?? '');
-  const groups = new Map<string, AvailabilitySlot[]>();
-  for (const s of list.filter((x) => x.local_date === day)) {
-    const key = `${s.doctor_service_id}|${s.clinic_location_id}`;
-    groups.set(key, [...(groups.get(key) ?? []), s]);
-  }
   const here = `/book/${doctorId}${slot ? `?slot=${slot.slot_id}` : ''}`;
 
   return (
@@ -282,30 +255,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
       ) : null}
       {Array.isArray(slots) && slotId && !slot && slots.length > 0 ? <p role="status">The time you chose is no longer listed. Please choose another.</p> : null}
 
-      {dates.length > 0 ? (
-        <div className="booking">
-          <SelectField label="Date" value={day} disabled={holdUnknown} onChange={(e) => { setDate(e.target.value); choose(null); }}>
-            {dates.map((d) => <option key={d} value={d}>{formatDate(`${d}T00:00:00Z`, 'UTC')}</option>)}
-          </SelectField>
-          {[...groups].map(([key, times]) => {
-            const info = describe(times[0]);
-            return (
-              <div key={key} role="group" aria-label={`${info.service} at ${info.place}`} className="directory-card">
-                <h3>{info.service}</h3>
-                <p className="muted">{info.place}</p>
-                {info.fee ? <p>Listed fee: {info.fee}</p> : null}
-                <ul className="slot-list">
-                  {times.map((s) => (
-                    <li key={s.slot_id}>
-                      <button type="button" className="slot" disabled={holdUnknown} aria-pressed={s.slot_id === slot?.slot_id} onClick={() => choose(s.slot_id)}>{formatTime(s.starts_at, s.timezone)}</button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
+      <SlotPicker slots={list} date={date} selected={slot} disabled={holdUnknown} describe={describe}
+        onDate={(d) => { setDate(d); choose(null); }} onChoose={choose} />
 
       {slot ? (
         <div className="booking">

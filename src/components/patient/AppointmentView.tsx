@@ -3,9 +3,10 @@
 import type { components } from '@mediconnect/api-types';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { MoveAppointment } from '@/components/patient/MoveAppointment';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
-import { formatFee, formatWhen, outcomeUnknown, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
+import { formatFee, formatWhen, inDoubt, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
 import { useSession } from '@/lib/session';
 
 type Reason = components['schemas']['CancellationReason'];
@@ -24,6 +25,7 @@ export function AppointmentView({ id }: { id: string }) {
   const { refresh } = useSession();
   const [data, setData] = useState<AppointmentDetail | 'loading' | 'missing' | { error: string }>('loading');
   const [asking, setAsking] = useState(false);
+  const [moving, setMoving] = useState(false);
   const [reason, setReason] = useState<Reason | ''>('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
@@ -87,7 +89,7 @@ export function AppointmentView({ id }: { id: string }) {
         heading.current?.focus();
       } else if (error instanceof ApiError && error.code === 'CONCURRENT_MODIFICATION') {
         setMessage({ tone: 'error', text: 'The appointment was being changed at the same time. Please try again.' });
-      } else if (outcomeUnknown(error) || (error instanceof ApiError && error.code === 'IDEMPOTENCY_IN_PROGRESS')) {
+      } else if (inDoubt(error)) {
         setUnknown(true);
         setMessage({ tone: 'error', text: 'We do not know whether the cancellation went through. Try again; it will not cancel twice.' });
       } else {
@@ -106,7 +108,7 @@ export function AppointmentView({ id }: { id: string }) {
       <h1 ref={heading} tabIndex={-1}>Appointment {a.reference_code}</h1>
       {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
       {a.status === 'PENDING_PAYMENT' ? <p className="notice notice--warning" role="note">{unpaidMessage(a.hold_expires_at, a.timezone)}</p> : null}
-      {a.needs_rescheduling ? <p className="notice notice--warning" role="note">The clinic changed its schedule and this appointment needs a new time. Contact the clinic.</p> : null}
+      {a.needs_rescheduling ? <p className="notice notice--warning" role="note">The clinic changed its schedule and this appointment needs a new time. {a.allowed_actions.includes('reschedule') ? 'Move it below, or contact the clinic.' : 'Contact the clinic.'}</p> : null}
       <dl className="facts">
         <dt>Status</dt><dd>{STATUS_LABELS[a.status]}</dd>
         <dt>When</dt><dd>{formatWhen(a.starts_at, a.timezone)}</dd>
@@ -119,7 +121,23 @@ export function AppointmentView({ id }: { id: string }) {
         {/* refund_eligibility stays hidden until the API says money was paid: nothing can be paid yet. */}
       </dl>
 
-      {a.allowed_actions.includes('cancel') ? (
+      {a.allowed_actions.includes('reschedule') && !asking ? (
+        moving ? (
+          <MoveAppointment
+            appointment={a}
+            onClose={async (result, reload) => {
+              setMoving(false);
+              setMessage(result ?? null);
+              if (result || reload) await load();
+              heading.current?.focus();
+            }}
+          />
+        ) : (
+          <p><Button variant="secondary" onClick={() => { setMoving(true); setMessage(null); }}>Move appointment</Button></p>
+        )
+      ) : null}
+
+      {a.allowed_actions.includes('cancel') && !moving ? (
         asking ? (
           <form ref={form} className="booking" onSubmit={(e) => void cancel(e)} noValidate>
             <h2>Cancel this appointment?</h2>

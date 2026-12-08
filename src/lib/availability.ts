@@ -36,6 +36,10 @@ export function readSlots(data: unknown): AvailabilitySlot[] {
   );
 }
 
+/** Listed times still ahead of `now`, earliest first. */
+export const openSlots = (data: unknown, now: number = Date.now()) =>
+  readSlots(data).filter((s) => Date.parse(s.starts_at) > now).sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+
 /**
  * The earliest slot still ahead of `now` for each consultation type. Does not
  * assume the API sorts its answer. A type with no slot is left out.

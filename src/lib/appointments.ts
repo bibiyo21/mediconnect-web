@@ -1,0 +1,84 @@
+/** Booking and appointment helpers (W2, backend 6.1). The server decides fees, states and allowed actions. */
+import type { components } from '@mediconnect/api-types';
+import { useState } from 'react';
+import { ApiError } from './api';
+
+export type Appointment = components['schemas']['AppointmentResource'];
+export type AppointmentDetail = components['schemas']['AppointmentDetailResource'];
+export type Dependent = components['schemas']['DependentResource'];
+
+export const STATUS_LABELS: Record<Appointment['status'], string> = {
+  PENDING_PAYMENT: 'Not booked: online payment is not available yet',
+  PENDING_CONFIRMATION: 'Waiting for the clinic (not confirmed)',
+  CONFIRMED: 'Confirmed',
+  CHECKED_IN: 'Checked in',
+  IN_PROGRESS: 'In progress',
+  COMPLETED: 'Completed',
+  CANCELLED: 'Cancelled',
+  EXPIRED: 'Expired',
+  NO_SHOW: 'Marked as no-show',
+  INTERRUPTED: 'Interrupted',
+};
+
+/** The server's fee (integer minor units) as text. Integer arithmetic only; nothing is added or worked out here. */
+export function formatFee({ amount, currency }: { amount: number; currency: string }): string {
+  if (amount === 0) return 'Free';
+  const minor = Math.abs(amount);
+  const whole = String(Math.trunc(minor / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${amount < 0 ? '-' : ''}${currency === 'PHP' ? '₱' : `${currency} `}${whole}.${String(minor % 100).padStart(2, '0')}`;
+}
+
+function inZone(iso: string, timeZone: string, options: Intl.DateTimeFormatOptions): string {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? iso : new Intl.DateTimeFormat('en-US', { ...options, timeZone }).format(at);
+}
+
+const zoneName = (timeZone: string) => (timeZone === 'Asia/Manila' ? 'Philippine time' : timeZone);
+
+export const formatTime = (iso: string, timeZone = 'Asia/Manila') => inZone(iso, timeZone, { hour: 'numeric', minute: '2-digit' });
+
+export const formatDate = (iso: string, timeZone = 'Asia/Manila') => inZone(iso, timeZone, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+
+/** "Tue, Nov 24, 2026, 9:00 AM (Philippine time)". */
+export const formatWhen = (iso: string, timeZone = 'Asia/Manila') => `${formatDate(iso, timeZone)}, ${formatTime(iso, timeZone)} (${zoneName(timeZone)})`;
+
+/** What an unpaid booking really is. Shown after booking and on the appointment page. Nothing here may suggest it can be paid. */
+export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, now: Date = new Date()): string {
+  const base = 'You do not have a visit: this is not confirmed, and online payment is not available yet.';
+  const next = 'Contact the clinic to book a visit.';
+  if (!holdExpiresAt) return `${base} ${next}`;
+  const at = formatWhen(holdExpiresAt, timeZone);
+  return Date.parse(holdExpiresAt) > now.getTime()
+    ? `${base} The time is reserved until ${at}, then it is released. ${next}`
+    : `${base} The reservation ended at ${at}, so the time is being released. ${next}`;
+}
+
+/**
+ * Whether a retry must reuse the Idempotency-Key: the outcome is unknown (network, 5xx) or the
+ * server released the key (busy). Any other answer is replayed for 48 hours, so it needs a new key.
+ */
+export function keepsKey(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return true;
+  return error.status >= 500 || error.code === 'CONCURRENT_MODIFICATION' || error.code === 'IDEMPOTENCY_IN_PROGRESS';
+}
+
+/** True when we cannot know if the server did the work. */
+export const outcomeUnknown = (error: unknown) => !(error instanceof ApiError) || error.status >= 500;
+
+export function useIdempotencyKey() {
+  const [store] = useState(() => {
+    let held: { request: string; key: string } | null = null;
+    return {
+      /** The key for this request: stable while the request is the same and unsettled. */
+      keyFor(request: string): string {
+        if (held?.request !== request) held = { request, key: crypto.randomUUID() };
+        return held.key;
+      },
+      /** Call after every answer; no argument means it succeeded. */
+      settle(error?: unknown) {
+        if (error === undefined || !keepsKey(error)) held = null;
+      },
+    };
+  });
+  return store;
+}

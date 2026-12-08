@@ -28,32 +28,81 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly errors: Record<string, string[]> = {},
+    /** The envelope's `code` (SLOT_UNAVAILABLE, ...) and finer `reason_code`. */
+    readonly code?: string,
+    readonly reasonCode?: string,
   ) {
     super(message);
     this.name = 'ApiError';
   }
 }
 
-/** Returns the envelope's `data`; throws ApiError for any refusal. Network failures reject as they are. */
-async function send<T>(url: string, init: RequestInit): Promise<T> {
+type Envelope<T> = { data?: T; meta?: { next_cursor?: string | null }; message?: string; errors?: Record<string, string[]>; code?: string; reason_code?: string };
+
+/** Returns the envelope; throws ApiError for any refusal. Network failures reject as they are. */
+async function request<T>(url: string, init: RequestInit): Promise<Envelope<T>> {
   const response = await fetch(url, { ...init, credentials: 'include', cache: 'no-store' });
-  const body = (await response.json().catch(() => null)) as { data?: T; message?: string; errors?: Record<string, string[]> } | null;
-  if (!response.ok) throw new ApiError(response.status, body?.message ?? 'The request failed.', body?.errors);
-  return body?.data as T;
+  const body = (await response.json().catch(() => null)) as Envelope<T> | null;
+  if (!response.ok) throw new ApiError(response.status, body?.message ?? 'The request failed.', body?.errors, body?.code, body?.reason_code);
+  return body ?? {};
 }
 
 export function fetchAccount(): Promise<Account> {
-  return send<Account>(`${API_URL}/auth/me`, { headers: { Accept: 'application/json' } });
+  return get('/auth/me') as Promise<Account>;
+}
+
+type GetPath = { [P in keyof paths]: paths[P] extends { get: object } ? P : never }[keyof paths];
+type DeletePath = { [P in keyof paths]: paths[P] extends { delete: object } ? P : never }[keyof paths];
+
+/** The envelope's `data` for a successful GET, as the generated schema describes it. */
+export type GetData<P extends GetPath> = paths[P] extends { get: { responses: { 200: { content: { 'application/json': { data: infer D } } } } } } ? D : unknown;
+
+export interface CallOptions {
+  /** Values for `{name}` parts of the path. */
+  params?: Record<string, string>;
+  query?: Record<string, string | undefined>;
+  /** Same key to retry the same request, a new one for a new request (lib/appointments.ts). */
+  idempotencyKey?: string;
+}
+
+function urlFor(path: string, { params = {}, query = {} }: CallOptions): string {
+  const filled = path.replace(/\{(\w+)\}/g, (_, name: string) => {
+    if (!params[name]) throw new Error(`Missing path parameter: ${name}`);
+    return encodeURIComponent(params[name]);
+  });
+  const search = new URLSearchParams(Object.entries(query).filter((e): e is [string, string] => Boolean(e[1]))).toString();
+  return `${API_URL}${filled}${search ? `?${search}` : ''}`;
+}
+
+const readInit: RequestInit = { headers: { Accept: 'application/json' } };
+
+export async function get<P extends GetPath>(path: P, options: CallOptions = {}): Promise<GetData<P>> {
+  return (await request<GetData<P>>(urlFor(path, options), readInit)).data as GetData<P>;
+}
+
+/** A cursor-paginated GET: the page and the cursor for the next one. */
+export async function getPage<P extends GetPath>(path: P, options: CallOptions = {}): Promise<{ data: GetData<P>; nextCursor: string | null }> {
+  const body = await request<GetData<P>>(urlFor(path, options), readInit);
+  return { data: body.data as GetData<P>, nextCursor: body.meta?.next_cursor ?? null };
 }
 
 /** A state-changing call: fetches Sanctum's CSRF cookie first, then echoes it back in X-XSRF-TOKEN. */
-export async function post<P extends PostPath>(path: P, body?: PostBody<P>): Promise<PostData<P>> {
-  await send(new URL('/sanctum/csrf-cookie', API_URL).toString(), {});
+async function write<T>(method: 'POST' | 'DELETE', url: string, body: unknown, idempotencyKey?: string): Promise<T> {
+  await request(new URL('/sanctum/csrf-cookie', API_URL).toString(), {});
   const token = document.cookie.split('; ').find((c) => c.startsWith('XSRF-TOKEN='));
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (token) headers['X-XSRF-TOKEN'] = decodeURIComponent(token.slice('XSRF-TOKEN='.length));
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  return send<PostData<P>>(`${API_URL}${path}`, { method: 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  return (await request<T>(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })).data as T;
+}
+
+export function post<P extends PostPath>(path: P, body?: PostBody<P>, options: CallOptions = {}): Promise<PostData<P>> {
+  return write<PostData<P>>('POST', urlFor(path, options), body, options.idempotencyKey);
+}
+
+export function del<P extends DeletePath>(path: P, options: CallOptions = {}): Promise<unknown> {
+  return write('DELETE', urlFor(path, options), undefined);
 }
 
 /** A message that is safe to show: never server internals. */

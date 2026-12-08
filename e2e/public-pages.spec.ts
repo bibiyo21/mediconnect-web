@@ -42,7 +42,7 @@ test('search links a doctor to their profile, fees and clinic', async ({ page })
   await expect(page.getByRole('heading', { level: 1, name: 'Dr. Ana Reyes' })).toBeVisible();
   await expect(page.getByText('PRC licence checked by MediConnect')).toBeVisible();
   await expect(page.getByText('₱650.00')).toBeVisible();
-  await expect(page.getByText('Booking through MediConnect is not available yet', { exact: false })).toBeVisible();
+  await expect(page.getByText('a visit with a fee cannot be booked here', { exact: false })).toBeVisible();
   await page.getByRole('link', { name: 'Santos Family Clinic' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Santos Family Clinic' })).toBeVisible();
   await expect(page.getByText('08:00–12:00, 13:00–17:00')).toBeVisible();
@@ -76,7 +76,7 @@ test.describe('next open time on a profile', () => {
     await expect(block.getByRole('listitem').nth(1)).toHaveText('Online: Tomorrow, 3:00 PM');
     await expect(block.getByText('Philippine time', { exact: false })).toBeVisible();
     await expect(block.getByText('a guide', { exact: false })).toBeVisible();
-    await expect(block.getByText('You cannot book here yet', { exact: false })).toBeVisible();
+    await expect(block.getByText('A time is yours only once you hold it', { exact: false })).toBeVisible();
     await expect(block.getByRole('button')).toHaveCount(0);
     await expect(block.getByRole('link')).toHaveCount(0);
   });

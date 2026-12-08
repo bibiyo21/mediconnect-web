@@ -21,7 +21,7 @@ export function DirectoryUnavailableNotice() {
   return <p className="notice notice--error" role="alert">The directory is not reachable right now. Please try again in a moment.</p>;
 }
 
-/** Honest status: browsing is live, booking is not (CLAUDE.md §32.8). */
+/** Honest status: only a free visit can be booked; nothing with a fee can be paid or confirmed yet (CLAUDE.md §32.8). */
 export function BookingNotice() {
-  return <p className="notice" role="note">Booking through MediConnect is not available yet. Contact the clinic directly to make an appointment.</p>;
+  return <p className="notice" role="note">You can book free in-person visits from a doctor&apos;s profile. Online payment is not available yet, so a visit with a fee cannot be booked here. Contact the clinic for those.</p>;
 }

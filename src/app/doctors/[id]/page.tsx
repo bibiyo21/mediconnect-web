@@ -37,6 +37,7 @@ export default async function DoctorPage({ params }: { params: Params }) {
       <p className="lead">{[doctor.professional_title, doctor.primary_specialty].filter(Boolean).join(' · ')}</p>
       {doctor.licence_verified ? <p className="badge">PRC licence checked by MediConnect</p> : null}
       <BookingNotice />
+      {services.some((s) => s.consultation_type === 'IN_PERSON') ? <p><Link className="button" href={`/book/${id}`} prefetch={false}>See in-person times</Link></p> : null}
 
       <section className="detail-section" aria-labelledby="about">
         <h2 id="about">About</h2>

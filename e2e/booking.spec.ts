@@ -1,0 +1,160 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+
+/** Booking and appointments (W2, backend 6.1). The browser's API calls are mocked. Synthetic data only, with long strings. */
+const DOCTOR = '01a1ed01-0000-7000-8000-00000000d001'; // served by e2e/mock-api.mjs for the server-rendered parts
+const LOCATION = '01a1ec01-0000-7000-8000-00000000l001';
+const SLOT = '01a1ed01-0000-7000-8000-0000000005a1';
+const APPOINTMENT = '01a1ed01-0000-7000-8000-0000000000a1';
+// One unbroken word: hyphens would give the layout a place to wrap and hide an overflow.
+const LONG = 'Maximilianaconcepcionbartholomeavillavicenciomontenegro';
+const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
+
+const day = new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10);
+const startsAt = `${day}T01:00:00Z`; // 9:00 AM in Manila
+const slot = { slot_id: SLOT, starts_at: startsAt, ends_at: `${day}T01:20:00Z`, local_date: day, timezone: 'Asia/Manila', clinic_location_id: LOCATION, doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON' };
+const base = {
+  id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: startsAt, ends_at: slot.ends_at, timezone: 'Asia/Manila',
+  patient: { id: 'p1', first_name: LONG, last_name: LONG }, doctor: { id: DOCTOR, display_name: `Dr. ${LONG}` },
+  location: { id: LOCATION, name: LONG, clinic_id: 'c1', clinic_name: `${LONG} Medical and Diagnostic Center` }, service: { id: 'sv1', name: `${LONG} consultation` },
+  payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null,
+};
+
+async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean } = {}) {
+  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false };
+  const holdExpires = () => new Date(Date.now() + 600_000).toISOString();
+  await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
+  await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
+  await page.route(/:3999\/api\/v1\//, async (route) => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') {
+      return route.fulfill({ status: 204, headers: { ...headers, 'Access-Control-Allow-Headers': 'Accept, Content-Type, X-XSRF-TOKEN, Idempotency-Key', 'Access-Control-Allow-Methods': 'GET, POST, DELETE' } });
+    }
+    const path = new URL(request.url()).pathname.replace('/api/v1', '');
+    const ok = (data: unknown, status = 200, meta: object = {}) => route.fulfill({ status, headers, json: { success: true, data, meta, message: null } });
+    const fail = (status: number, code: string, message: string, reason_code?: string) => route.fulfill({ status, headers, json: { success: false, code, message, errors: {}, reason_code } });
+    const appointment = { ...base, hold_expires_at: holdExpires(), ...(state.cancelled ? { status: 'CANCELLED', cancelled_by_party: 'PATIENT', refund_eligibility: 'FULL', hold_expires_at: null } : {}) };
+    if (request.method() !== 'GET') state.keys.push((await request.allHeaders())['idempotency-key']);
+    switch (`${request.method()} ${path}`) {
+      case 'GET /auth/me':
+        return state.signedIn ? ok({ id: 'u1', email: 'juan.testpatient@example.test' }) : fail(401, 'UNAUTHENTICATED', 'Unauthenticated.');
+      case 'POST /auth/login':
+        state.signedIn = true;
+        return ok({ user: { id: 'u1' }, mfa: { setup_required: false } });
+      case `GET /doctors/${DOCTOR}/availability`:
+        return ok([slot]);
+      case 'GET /patients/me/dependents':
+        return ok([{ id: 'dep1', first_name: LONG, last_name: LONG }]);
+      case 'POST /availability/holds':
+        if (state.lostHold) {
+          state.lostHold = false;
+          return route.abort();
+        }
+        return ok({ reservation_id: 'r1', slot_id: SLOT, starts_at: startsAt, ends_at: slot.ends_at, expires_at: holdExpires() }, 201);
+      case 'POST /appointments': {
+        const refusal = state.book.shift();
+        return refusal ? fail(...refusal) : ok(appointment, 201);
+      }
+      case 'GET /appointments':
+        return ok([appointment], 200, { next_cursor: null });
+      case `GET /appointments/${APPOINTMENT}`:
+        return ok({ ...appointment, history: [], allowed_actions: state.cancelled ? [] : ['cancel'] });
+      case `POST /appointments/${APPOINTMENT}/cancel`:
+        state.cancelled = true;
+        return ok(appointment);
+      default:
+        return fail(404, 'NOT_FOUND', 'Not found.');
+    }
+  });
+  return state;
+}
+
+async function checkPage(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
+  expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+}
+
+test('from the profile: pick a time, sign in, come back, hold, book and see it is not confirmed', async ({ page }) => {
+  const api = await mockApi(page);
+  await page.goto(`/doctors/${DOCTOR}`);
+  await page.getByRole('link', { name: 'See in-person times' }).click();
+  await page.getByRole('button', { name: '9:00 AM' }).click();
+  await checkPage(page);
+  await page.getByRole('link', { name: 'Sign in to continue' }).click();
+  await page.getByLabel('Email or mobile number').fill('juan.testpatient@example.test');
+  await page.getByLabel('Password').fill('synthetic-pass-1');
+  await page.getByLabel('Password').press('Enter');
+
+  await expect(page).toHaveURL(new RegExp(`/book/${DOCTOR}\\?slot=${SLOT}$`));
+  await expect(page.getByRole('button', { name: '9:00 AM' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
+  await page.getByLabel('Who is the visit for?').selectOption('dep1');
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Hold this time' }).click();
+  await expect(page.getByRole('heading', { name: 'Check and book' })).toBeFocused();
+  await expect(page.getByText('This time is held until', { exact: false })).toBeVisible();
+  await expect(page.getByText('and you will not have a visit', { exact: false })).toBeVisible();
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Reserve this time' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Not booked: online payment is not available yet' })).toBeFocused();
+  await expect(page.getByText('You do not have a visit', { exact: false })).toBeVisible();
+  await expect(page.getByText('₱650.00')).toBeVisible();
+  await checkPage(page);
+  expect(api.keys.filter(Boolean)).toHaveLength(2);
+});
+
+test('a taken time sends the patient back to the open times', async ({ page }) => {
+  await mockApi(page, { signedIn: true, book: [[409, 'SLOT_UNAVAILABLE', 'This time was just changed by the clinic. Please choose another.']] });
+  await page.goto(`/book/${DOCTOR}?slot=${SLOT}`);
+  await page.getByRole('button', { name: 'Hold this time' }).click();
+  await page.getByRole('button', { name: 'Reserve this time' }).click();
+  await expect(page.getByText('This time was just changed by the clinic.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Choose a time' })).toBeVisible();
+  await checkPage(page);
+});
+
+test('unanswered requests: the hold is locked for a retry, and an unknown booking is not released', async ({ page }) => {
+  await mockApi(page, { signedIn: true, lostHold: true, book: [[500, 'SERVER_ERROR', 'x'], [500, 'SERVER_ERROR', 'x']] });
+  await page.goto(`/book/${DOCTOR}?slot=${SLOT}`);
+  await page.getByRole('button', { name: 'Hold this time' }).click();
+  await expect(page.getByText('We do not know whether the time was held', { exact: false })).toBeVisible();
+  await expect(page.getByLabel('Who is the visit for?')).toBeDisabled();
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.getByRole('button', { name: 'Reserve this time' }).click();
+  await expect(page.getByText('We do not know whether your booking was made', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Choose another time' }).click();
+  await expect(page.getByText('Check My appointments first', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Choose another time' })).toBeDisabled();
+  await checkPage(page);
+});
+
+test('list, open and cancel an appointment', async ({ page }) => {
+  await mockApi(page, { signedIn: true });
+  await page.goto('/account/appointments');
+  await expect(page.getByText('Not booked: online payment is not available yet')).toBeVisible();
+  await checkPage(page);
+  await page.getByRole('link', { name: /9:00 AM/ }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Appointment MCTEST2345' })).toBeVisible({ timeout: 15_000 });
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Cancel appointment' }).click();
+  await page.getByLabel('Reason').selectOption('SCHEDULE_CONFLICT');
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Yes, cancel it' }).click();
+  await expect(page.getByText('The appointment was cancelled.')).toBeVisible();
+  await expect(page.getByText(/refund/i)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Cancel appointment' })).toHaveCount(0);
+  await checkPage(page);
+});
+
+test('a signed-out visitor returns to the appointment after signing in', async ({ page }) => {
+  await mockApi(page);
+  await page.goto(`/account/appointments/${APPOINTMENT}`);
+  await expect(page).toHaveURL(/\/sign-in\?next=/);
+  await page.getByLabel('Email or mobile number').fill('juan.testpatient@example.test');
+  await page.getByLabel('Password').fill('synthetic-pass-1');
+  await page.getByLabel('Password').press('Enter');
+  await expect(page).toHaveURL(new RegExp(`/account/appointments/${APPOINTMENT}$`));
+});

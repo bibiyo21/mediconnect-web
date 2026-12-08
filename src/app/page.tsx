@@ -31,10 +31,10 @@ export default function HomePage() {
           <p className="eyebrow">For patients in the Philippines</p>
           <h1 id="hero-title">Find doctors and clinics near you, and see them in person or online</h1>
           <p className="lead">
-            MediConnect brings independent doctors and clinics into one place. Search verified doctors today. Soon you will be able to book, join a clinic queue or consult by video, and pay with GCash, Maya or a card.
+            MediConnect brings independent doctors and clinics into one place. Search verified doctors and see open in-person times today. Soon you will be able to join a clinic queue, consult by video, and pay with GCash, Maya or a card.
           </p>
           <p className="notice" role="note">
-            MediConnect is in development. You can search verified doctors and clinics; booking is not available yet.
+            MediConnect is in development. You can search verified doctors and clinics and book free in-person visits. Online payment is not available yet, so a visit with a fee cannot be booked here.
           </p>
           <div className="hero__actions">
             <Link className="button" href="/search">Find a doctor</Link>

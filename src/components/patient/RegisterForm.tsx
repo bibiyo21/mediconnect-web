@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/components/ui';
 import { ApiError, post, serverFieldErrors, userMessage } from '@/lib/api';
+import { afterSignIn, withNext } from '@/lib/next';
 import { useSession } from '@/lib/session';
 import { codeError, contactBody, contactError, detailsErrors, type Details, type Errors } from '@/lib/validation';
 
@@ -59,7 +60,7 @@ export function RegisterForm() {
   const firstStep = useRef(true);
 
   useEffect(() => {
-    if (status === 'signedIn') router.replace('/account');
+    if (status === 'signedIn') router.replace(afterSignIn(window.location.search));
   }, [status, router]);
 
   // A "signed out" message is for the visit it happened on, not the next one.
@@ -188,7 +189,7 @@ export function RegisterForm() {
         <>
           <TextField label="Email or mobile number" hint="We send a 6-digit code to confirm it is yours." autoComplete="username" autoCapitalize="none" spellCheck={false} value={contact} onChange={(e) => setContact(e.target.value)} error={errors.contact} />
           <Button type="submit" loading={busy}>{busy ? 'Sending…' : 'Send code'}</Button>
-          <p>Already have an account? <Link href="/sign-in">Sign in</Link></p>
+          <p>Already have an account? <Link href={withNext('/sign-in', window.location.search)}>Sign in</Link></p>
         </>
       ) : null}
 
@@ -222,7 +223,7 @@ export function RegisterForm() {
             {errors.accept ? <p id="accept-error" className="field-error">{errors.accept}</p> : null}
           </div>
           {created ? (
-            <p><Link href="/sign-in">Sign in</Link></p>
+            <p><Link href={withNext('/sign-in', window.location.search)}>Sign in</Link></p>
           ) : (
             <Button type="submit" loading={busy}>{busy ? 'Creating your account…' : 'Create account'}</Button>
           )}

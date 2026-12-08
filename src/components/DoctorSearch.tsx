@@ -294,7 +294,7 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
           <p id="search-q-hint" className="muted small">A name, specialty, condition, service or clinic. Specialty suggestions appear as you type.</p>
         </div>
         <p id="search-open-hint" className="muted small search-form__hint">
-          Date and time of day find doctors with an open time then (Philippine time, up to {AVAILABILITY_DAYS} days ahead). Open times are a guide: booking through MediConnect is not available yet, and the clinic confirms.
+          Date and time of day find doctors with an open time then (Philippine time, up to {AVAILABILITY_DAYS} days ahead). Open times are a guide and can change until you hold one.
         </p>
         <div className="directory-filters search-form__filters">
           <label>

@@ -118,3 +118,19 @@ button.button { border: var(--size-hairline) solid var(--color-primary); font: i
 .account-bar nav { min-width: 0; max-width: 100%; }
 .account-bar .nav-links { flex-wrap: wrap; }
 .account-bar a[aria-current='page'] { text-decoration-thickness: var(--size-focus-ring-width); color: var(--color-text-primary); }
+
+/* Booking and appointments (W2) */
+.wrap { overflow-wrap: anywhere; min-width: 0; }
+.booking { display: flex; flex-direction: column; gap: var(--space-4); max-width: var(--size-form-max); margin-block: var(--space-4); }
+.booking > * { margin-block: 0; }
+.field select { width: 100%; min-width: 0; min-height: var(--size-control); padding: 0 var(--space-3); border: var(--size-hairline) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); font: inherit; }
+.field select[aria-invalid='true'] { border-color: var(--color-error); }
+.slot-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.slot { min-height: var(--size-touch-target); padding: 0 var(--space-4); border: var(--size-hairline) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); font: inherit; cursor: pointer; }
+.slot:disabled { opacity: 0.6; cursor: default; }
+.field select:disabled { opacity: 0.6; }
+.slot[aria-pressed='true'] { border-color: var(--color-primary); background: var(--color-primary); color: var(--color-primary-foreground); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-block: var(--space-4); }
+.notice--success { background: var(--color-success-soft); }
+.notice--warning { background: var(--color-warning-soft); }
+div.notice, p.notice--warning { padding: var(--space-3); border-radius: var(--radius-md); }

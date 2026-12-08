@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/components/ui';
 import { ApiError, post, serverFieldErrors, userMessage, type PostData } from '@/lib/api';
+import { afterSignIn, withNext } from '@/lib/next';
 import { SIGNED_OUT, useSession } from '@/lib/session';
 import type { Errors } from '@/lib/validation';
 
@@ -39,7 +40,7 @@ export function SignInForm() {
   const form = useFocusFirstError(errors);
 
   useEffect(() => {
-    if (status === 'signedIn') router.replace('/account');
+    if (status === 'signedIn') router.replace(afterSignIn(window.location.search));
   }, [status, router]);
 
   if (status === 'unavailable') return <PageState title="Sign in" message="We could not reach MediConnect. Check your connection and try again." onRetry={() => void refresh()} />;
@@ -138,7 +139,7 @@ export function SignInForm() {
       <TextField label="Email or mobile number" autoComplete="username" autoCapitalize="none" spellCheck={false} value={identifier} onChange={(e) => setIdentifier(e.target.value)} error={errors.identifier} />
       <TextField label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={errors.password} />
       <Button type="submit" loading={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
-      <p>New to MediConnect? <Link href="/register">Create an account</Link></p>
+      <p>New to MediConnect? <Link href={withNext('/register', window.location.search)}>Create an account</Link></p>
     </form>
   );
 }

@@ -11,6 +11,7 @@ async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean
   // The API's XSRF-TOKEN cookie is readable by the site by design; the session cookie (HttpOnly) is not simulated.
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: CSRF, domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
+  await page.route(/\/api\/v1\/appointments/, (route) => route.fulfill({ status: 200, headers, json: { success: true, data: [], meta: { next_cursor: null }, message: null } }));
   await page.route(/\/api\/v1\/auth\//, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace('/api/v1', '');
@@ -110,11 +111,13 @@ test('register with a code, see the account, sign out and sign in again', async 
   await expect(page).toHaveURL(/\/account$/);
   await expect(page.getByText('Juan Testpatient')).toBeVisible();
   await page.getByRole('navigation', { name: 'My account' }).getByRole('link', { name: 'My appointments' }).click();
-  await expect(page.getByText('Viewing appointments on this website is not available yet.', { exact: false })).toBeVisible();
+  await expect(page.getByText('You have no upcoming appointments.')).toBeVisible();
 
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/sign-in$/);
   await expect(page.getByText('You have signed out.')).toBeVisible();
+  // The new page's title can arrive just after its content on a client-side move; wait for it before scanning.
+  await expect(page).toHaveTitle(/Sign in/);
   await checkPage(page, 'Sign in');
 
   await page.getByLabel('Email or mobile number').fill('juan.testpatient@example.test');

@@ -2,10 +2,11 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Button, Notice, PageState } from '@/components/ui';
 import { userMessage } from '@/lib/api';
-import { useSession } from '@/lib/session';
+import { signInHref } from '@/lib/next';
+import { SIGNED_OUT, useSession } from '@/lib/session';
 
 const SECTIONS = [
   { href: '/account', label: 'Profile' },
@@ -16,13 +17,15 @@ const SECTIONS = [
 export function AccountShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { status, refresh, signOut } = useSession();
+  const { status, account, notice, refresh, signOut } = useSession();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (status === 'signedOut') router.replace('/sign-in');
-  }, [status, router]);
+    // A deep link comes back after sign-in; signing out on purpose does not.
+    // Only from an account page: this shell can see the new path before it unmounts, and must not redirect twice.
+    if (status === 'signedOut' && pathname.startsWith('/account')) router.replace(notice !== SIGNED_OUT && pathname !== '/account' ? signInHref(pathname) : '/sign-in');
+  }, [status, notice, pathname, router]);
 
   if (status === 'unavailable') return <PageState title="My account" message="We could not load your account. Check your connection and try again." onRetry={() => void refresh()} />;
   if (status !== 'signedIn') return <PageState title="My account" message="Loading your account…" />;
@@ -53,7 +56,8 @@ export function AccountShell({ children }: { children: ReactNode }) {
         <Button variant="secondary" loading={busy} onClick={() => void leave()}>{busy ? 'Signing out…' : 'Sign out'}</Button>
       </div>
       {error ? <Notice tone="error">{error}</Notice> : null}
-      {children}
+      {/* Remounts if another account takes over the session, so one person's data never stays on screen. */}
+      <Fragment key={account?.id}>{children}</Fragment>
     </>
   );
 }

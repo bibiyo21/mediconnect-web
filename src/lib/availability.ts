@@ -4,7 +4,7 @@ import { formatNextOpen, manilaToday } from '@/lib/search';
 /**
  * "Next open time" on the doctor profile (4.11). Reads the public, advisory
  * GET /doctors/{doctorId}/availability. Times can change until a patient
- * reserves one, and booking is not open on this site yet, so the page shows a
+ * reserves one (on /book/[id]), so the page shows a
  * guide only (CLAUDE.md §32.8).
  */
 export type AvailabilitySlot = components['schemas']['AvailabilitySlotResource'];
@@ -85,4 +85,4 @@ export function nextOpenLines(
  * read as "closed" (CLAUDE.md §32.8). "2 weeks" follows NEXT_OPEN_DAYS (14).
  */
 export const NEXT_OPEN_NONE = `No appointment times listed for the next ${NEXT_OPEN_DAYS / 7} weeks. The clinic may have other times or walk-ins.`;
-export const NEXT_OPEN_GUIDE = 'Philippine time. These times are a guide and can change. You cannot book here yet; the clinic confirms any visit.';
+export const NEXT_OPEN_GUIDE = 'Philippine time. These times are a guide and can change. A time is yours only once you hold it, and a booking with a fee is not confirmed yet.';

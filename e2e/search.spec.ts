@@ -209,7 +209,7 @@ test('open-time filters render with plain labels and honest copy, without WCAG 2
   await expect(date).toHaveAttribute('max', manilaDay(29));
   await expect(page.getByLabel('Time of day').locator('option')).toHaveText(['Any time', 'Morning (6 AM to 12 noon)', 'Afternoon (12 noon to 5 PM)', 'Evening (5 PM to 9 PM)']);
   await expect(page.getByLabel('Sort by').locator('option')).toHaveText(['Best match', 'Soonest open time']);
-  await expect(page.getByText('Open times are a guide: booking through MediConnect is not available yet, and the clinic confirms.')).toBeVisible();
+  await expect(page.getByText('Open times are a guide and can change until you hold one.')).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
   expect(await axe(page)).toEqual([]);

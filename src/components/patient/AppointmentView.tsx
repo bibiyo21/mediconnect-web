@@ -1,0 +1,142 @@
+'use client';
+
+import type { components } from '@mediconnect/api-types';
+import Link from 'next/link';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
+import { ApiError, get, post, userMessage } from '@/lib/api';
+import { formatFee, formatWhen, outcomeUnknown, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
+import { useSession } from '@/lib/session';
+
+type Reason = components['schemas']['CancellationReason'];
+
+/** The reasons a patient may give (CancelAppointmentRequest). */
+const REASONS: [Reason, string][] = [
+  ['SCHEDULE_CONFLICT', 'I have a schedule conflict'],
+  ['NO_LONGER_NEEDED', 'I no longer need it'],
+  ['BOOKED_BY_MISTAKE', 'I booked it by mistake'],
+  ['OTHER', 'Another reason'],
+];
+
+const CANCEL_CLOSED = 'This appointment can no longer be cancelled here, because it has started or you are checked in. Contact the clinic.';
+
+export function AppointmentView({ id }: { id: string }) {
+  const { refresh } = useSession();
+  const [data, setData] = useState<AppointmentDetail | 'loading' | 'missing' | { error: string }>('loading');
+  const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState<Reason | ''>('');
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  // While the outcome is unknown the reason is locked, so a retry is the same request.
+  const [unknown, setUnknown] = useState(false);
+  const form = useFocusFirstError(errors);
+  const key = useIdempotencyKey();
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setData((await get('/appointments/{id}', { params: { id } })) as AppointmentDetail);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) void refresh();
+      setData(error instanceof ApiError && error.status === 404 ? 'missing' : { error: userMessage(error) });
+    }
+  }, [id, refresh]);
+
+  useEffect(() => {
+    // State is set after the request resolves.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load]);
+
+  if (data === 'loading') return <><h1>Appointment</h1><p role="status" className="muted">Loading the appointment…</p></>;
+  if (data === 'missing') return <><h1>Appointment</h1><p className="empty">We could not find that appointment. <Link href="/account/appointments">My appointments</Link></p></>;
+  if ('error' in data) {
+    return (
+      <>
+        <h1>Appointment</h1>
+        {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+        <Notice tone="error">{data.error}</Notice>
+        <Button variant="secondary" onClick={() => { setData('loading'); void load(); }}>Try again</Button>
+      </>
+    );
+  }
+
+  const cancel = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!reason) return setErrors({ reason: 'Choose a reason.' });
+    setErrors({});
+    setMessage(null);
+    setBusy(true);
+    try {
+      await post('/appointments/{id}/cancel', { reason }, { params: { id }, idempotencyKey: key.keyFor(reason) });
+      key.settle();
+      setUnknown(false);
+      setAsking(false);
+      // Set before the reload, so it survives a reload that fails.
+      setMessage({ tone: 'success', text: 'The appointment was cancelled.' });
+      await load();
+      heading.current?.focus();
+    } catch (error) {
+      key.settle(error);
+      if (error instanceof ApiError && (error.code === 'INVALID_STATE_TRANSITION' || error.status === 422)) setUnknown(false);
+      if (error instanceof ApiError && error.code === 'INVALID_STATE_TRANSITION') {
+        setAsking(false);
+        await load();
+        setMessage({ tone: 'error', text: error.reasonCode === 'patient_cancel_closed' ? CANCEL_CLOSED : 'This appointment changed and can no longer be cancelled. Its current status is shown below.' });
+        heading.current?.focus();
+      } else if (error instanceof ApiError && error.code === 'CONCURRENT_MODIFICATION') {
+        setMessage({ tone: 'error', text: 'The appointment was being changed at the same time. Please try again.' });
+      } else if (outcomeUnknown(error) || (error instanceof ApiError && error.code === 'IDEMPOTENCY_IN_PROGRESS')) {
+        setUnknown(true);
+        setMessage({ tone: 'error', text: 'We do not know whether the cancellation went through. Try again; it will not cancel twice.' });
+      } else {
+        if (error instanceof ApiError && error.status === 401) void refresh();
+        setMessage({ tone: 'error', text: userMessage(error) });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const a = data;
+  return (
+    <div className="wrap">
+      <p><Link href="/account/appointments">← My appointments</Link></p>
+      <h1 ref={heading} tabIndex={-1}>Appointment {a.reference_code}</h1>
+      {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+      {a.status === 'PENDING_PAYMENT' ? <p className="notice notice--warning" role="note">{unpaidMessage(a.hold_expires_at, a.timezone)}</p> : null}
+      {a.needs_rescheduling ? <p className="notice notice--warning" role="note">The clinic changed its schedule and this appointment needs a new time. Contact the clinic.</p> : null}
+      <dl className="facts">
+        <dt>Status</dt><dd>{STATUS_LABELS[a.status]}</dd>
+        <dt>When</dt><dd>{formatWhen(a.starts_at, a.timezone)}</dd>
+        <dt>Doctor</dt><dd>{a.doctor.display_name}</dd>
+        <dt>Where</dt><dd>{a.location ? `${a.location.clinic_name}, ${a.location.name}` : 'Online'}</dd>
+        <dt>Service</dt><dd>{a.service.name}</dd>
+        <dt>Patient</dt><dd>{a.patient.first_name} {a.patient.last_name}</dd>
+        <dt>Payment</dt><dd>{a.payer_type === 'HMO' ? 'HMO (coverage is confirmed by the clinic)' : 'Self-pay'}</dd>
+        <dt>Fee</dt><dd>{formatFee(a.fee)}</dd>
+        {/* refund_eligibility stays hidden until the API says money was paid: nothing can be paid yet. */}
+      </dl>
+
+      {a.allowed_actions.includes('cancel') ? (
+        asking ? (
+          <form ref={form} className="booking" onSubmit={(e) => void cancel(e)} noValidate>
+            <h2>Cancel this appointment?</h2>
+            <p>This cannot be undone.</p>
+            <SelectField label="Reason" value={reason} autoFocus disabled={unknown} onChange={(e) => setReason(e.target.value as Reason)} error={errors.reason}>
+              <option value="">Choose a reason</option>
+              {REASONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </SelectField>
+            <div className="actions">
+              <Button type="submit" loading={busy}>{busy ? 'Cancelling…' : 'Yes, cancel it'}</Button>
+              <Button type="button" variant="secondary" disabled={busy} onClick={() => { setAsking(false); setErrors({}); }}>Keep it</Button>
+            </div>
+          </form>
+        ) : (
+          <Button variant="secondary" onClick={() => { setAsking(true); setMessage(null); }}>Cancel appointment</Button>
+        )
+      ) : null}
+    </div>
+  );
+}

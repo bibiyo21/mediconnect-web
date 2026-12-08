@@ -8,7 +8,7 @@ import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/comp
 import { ApiError, post, serverFieldErrors, userMessage } from '@/lib/api';
 import { afterSignIn, withNext } from '@/lib/next';
 import { useSession } from '@/lib/session';
-import { codeError, contactBody, contactError, detailsErrors, type Details, type Errors } from '@/lib/validation';
+import { codeError, contactBody, contactError, detailsErrors, RESEND_SECONDS, type Details, type Errors } from '@/lib/validation';
 
 type RegisterBody = components['schemas']['RegisterRequest'];
 
@@ -17,9 +17,6 @@ export const LEGAL_VERSIONS: { privacyNotice: RegisterBody['accept_privacy_notic
   privacyNotice: 'draft-2026-11',
   terms: 'draft-2026-11',
 };
-
-/** Matches the server's resend limit (docs/authentication.md §3). */
-export const RESEND_SECONDS = 60;
 
 const EMPTY_DETAILS: Details = { first_name: '', middle_name: '', last_name: '', date_of_birth: '', password: '', password_confirmation: '', accept: false };
 

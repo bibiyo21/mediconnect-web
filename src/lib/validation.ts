@@ -8,6 +8,13 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /** Minimum age to hold an account (D-37). */
 export const MINIMUM_ACCOUNT_AGE = 18;
 
+/**
+ * Client pacing between code requests (the resend button's countdown). Not the server's limit:
+ * the server allows 5 codes per 15 minutes per destination and 5 requests per minute per identifier
+ * (docs/authentication.md §3).
+ */
+export const RESEND_SECONDS = 60;
+
 export type Errors = Record<string, string>;
 
 /** Exactly one of `email` or `mobile`, as the API expects. */

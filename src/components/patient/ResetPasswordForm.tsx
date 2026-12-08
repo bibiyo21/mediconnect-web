@@ -6,13 +6,15 @@ import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/comp
 import { ApiError, post, serverFieldErrors, userMessage } from '@/lib/api';
 import { withNext } from '@/lib/next';
 import { useSession } from '@/lib/session';
-import { codeError, contactBody, contactError, passwordError, type Errors } from '@/lib/validation';
-import { RESEND_SECONDS } from './RegisterForm';
+import { codeError, contactBody, contactError, passwordError, RESEND_SECONDS, type Errors } from '@/lib/validation';
 
 const TITLE = 'Reset your password';
 
 /** No answer, or a server fault, after sending the new password: it may or may not have been saved. */
 export const UNKNOWN_OUTCOME = 'We could not confirm whether your password was changed. Try signing in with the new password. If that does not work, try again here.';
+
+/** The retry after UNKNOWN_OUTCOME: the first attempt used the token, so the retry finds it spent. */
+export const MAY_HAVE_CHANGED = 'Your password may already have been changed. Try signing in with it. If that does not work, request a new code here.';
 
 type Step = 'contact' | 'code' | 'password' | 'done';
 
@@ -35,6 +37,7 @@ export function ResetPasswordForm() {
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [resent, setResent] = useState(false);
+  const [mayHaveChanged, setMayHaveChanged] = useState(false);
   const [wait, setWait] = useState(0);
   const [busy, setBusy] = useState(false);
   const form = useFocusFirstError(errors);
@@ -81,7 +84,7 @@ export function ResetPasswordForm() {
         setPassword('');
         setConfirmation('');
         setStep('contact');
-        setFormError(userMessage(error));
+        setFormError(mayHaveChanged ? MAY_HAVE_CHANGED : userMessage(error));
         return;
       }
       const found = serverFieldErrors(error, fields);
@@ -141,12 +144,17 @@ export function ResetPasswordForm() {
         setToken('');
         setPassword('');
         setConfirmation('');
+        setMayHaveChanged(false);
         go('done');
         // The server ended every session of the account, perhaps this browser's too.
         await refresh();
       },
       { password: 'password', password_confirmation: 'password_confirmation' },
-      (error) => (error instanceof ApiError && error.status < 500 ? userMessage(error) : UNKNOWN_OUTCOME),
+      (error) => {
+        if (error instanceof ApiError && error.status < 500) return userMessage(error);
+        setMayHaveChanged(true);
+        return UNKNOWN_OUTCOME;
+      },
     );
   };
 
@@ -164,6 +172,7 @@ export function ResetPasswordForm() {
         <>
           <TextField label="Email or mobile number" hint="The one you use to sign in." autoComplete="username" autoCapitalize="none" spellCheck={false} value={contact} onChange={(e) => setContact(e.target.value)} error={errors.contact} />
           <Button type="submit" loading={busy}>{busy ? 'Sending…' : 'Send code'}</Button>
+          {mayHaveChanged && formError ? <p>{signInLink}</p> : null}
           <p>Remembered it? {signInLink}</p>
         </>
       ) : null}
@@ -171,7 +180,7 @@ export function ResetPasswordForm() {
       {step === 'code' ? (
         <>
           <p>If an account uses {challenge?.destination}, we have sent it a 6-digit code. It expires in a few minutes.</p>
-          <TextField label="6-digit code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} error={errors.code} />
+          <TextField label="6-digit code" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} error={errors.code} />
           <Button type="submit" loading={busy}>{busy ? 'Checking…' : 'Verify'}</Button>
           <Button type="button" variant="secondary" disabled={busy || wait > 0} onClick={resend}>{wait > 0 ? `Send a new code (in ${wait} s)` : 'Send a new code'}</Button>
           <Button type="button" variant="secondary" onClick={() => go('contact')}>Change email or mobile number</Button>
@@ -181,6 +190,8 @@ export function ResetPasswordForm() {
       {step === 'password' ? (
         <>
           <p>Changing your password signs you out on all devices.</p>
+          {/* Hidden so password managers can link the new password to the account. */}
+          <input type="text" hidden autoComplete="username" readOnly value={contact} />
           <TextField label="New password" type="password" autoComplete="new-password" hint="At least 10 characters, with letters and numbers." maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} error={errors.password} />
           <TextField label="Confirm new password" type="password" autoComplete="new-password" maxLength={128} value={confirmation} onChange={(e) => setConfirmation(e.target.value)} error={errors.password_confirmation} />
           <Button type="submit" loading={busy}>{busy ? 'Changing your password…' : 'Change password'}</Button>

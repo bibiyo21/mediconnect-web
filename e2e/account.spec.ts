@@ -7,7 +7,7 @@ const CSRF = 'e2e-csrf-token';
 const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
 
 async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean; mfa?: boolean } = {}) {
-  const state = { signedIn: options.signedIn ?? false, down: options.down ?? false, csrf: [] as (string | undefined)[] };
+  const state = { signedIn: options.signedIn ?? false, down: options.down ?? false, csrf: [] as (string | undefined)[], reset: [] as object[] };
   // The API's XSRF-TOKEN cookie is readable by the site by design; the session cookie (HttpOnly) is not simulated.
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: CSRF, domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
@@ -24,6 +24,7 @@ async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean
     switch (path) {
       case '/auth/me':
         return state.signedIn ? ok(account) : fail(401, 'Unauthenticated.');
+      case '/auth/forgot-password':
       case '/auth/otp':
         return ok({ challenge_id: 'c1', channel: 'EMAIL', destination_masked: 'j***@example.test', expires_at: '2026-12-08T00:05:00Z' }, 202);
       case '/auth/otp/verify':
@@ -36,6 +37,10 @@ async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean
         if (options.mfa) return ok({ mfa_required: true, mfa_challenge_id: 'm1', mfa_challenge_expires_at: '2026-12-08T00:05:00Z' });
         state.signedIn = true;
         return ok({ user: account, mfa: { setup_required: false } });
+      case '/auth/reset-password':
+        state.reset.push(body);
+        state.signedIn = false;
+        return ok(null);
       case '/auth/logout':
         state.signedIn = false;
         return ok(null);
@@ -56,6 +61,7 @@ async function checkPage(page: Page, heading: string) {
 for (const [path, heading, ready] of [
   ['/sign-in', 'Sign in', 'Password'],
   ['/register', 'Create your account', 'Email or mobile number'],
+  ['/reset-password', 'Reset your password', 'Email or mobile number'],
 ] as const) {
   test(`${path} is accessible, fits the screen and is not indexed`, async ({ page }) => {
     await mockApi(page);
@@ -132,6 +138,40 @@ test('register with a code, see the account, sign out and sign in again', async 
   expect(api.csrf.length).toBeGreaterThan(5);
   expect(api.csrf.every((token) => token === CSRF)).toBe(true);
   expect(await page.evaluate(() => Object.keys(localStorage).concat(Object.keys(sessionStorage)).filter((k) => !k.startsWith('__next')))).toEqual([]);
+});
+
+test('reset a forgotten password and go back to sign in', async ({ page }) => {
+  const api = await mockApi(page);
+  await page.goto('/sign-in');
+  await page.getByRole('link', { name: 'Forgot your password?' }).click();
+  await expect(page).toHaveURL(/\/reset-password$/);
+  await page.getByLabel('Email or mobile number').fill('juan.testpatient@example.test');
+  await page.getByLabel('Email or mobile number').press('Enter');
+  await expect(page.getByRole('heading', { level: 2, name: 'Step 2 of 3: Enter your code' })).toBeFocused();
+  await expect(page.getByText('If an account uses j***@example.test', { exact: false })).toBeVisible();
+  await checkPage(page, 'Reset your password');
+  await page.getByLabel('6-digit code').fill('000000');
+  await page.getByRole('button', { name: 'Verify' }).click();
+  await expect(page.getByText('The code is incorrect or has expired.')).toBeVisible();
+  await page.getByLabel('6-digit code').fill('123456');
+  await page.getByRole('button', { name: 'Verify' }).click();
+
+  await page.getByRole('button', { name: 'Change password' }).click();
+  await expect(page.getByLabel('New password', { exact: true })).toBeFocused();
+  await checkPage(page, 'Reset your password');
+  await page.getByLabel('New password', { exact: true }).fill('synthetic-pass-2');
+  await page.getByLabel('Confirm new password').fill('synthetic-pass-2');
+  await page.getByRole('button', { name: 'Change password' }).click();
+
+  await expect(page.getByText('Your password was changed.', { exact: false })).toBeVisible();
+  await checkPage(page, 'Reset your password');
+  expect(api.reset).toEqual([{ email: 'juan.testpatient@example.test', verification_token: 'v'.repeat(64), password: 'synthetic-pass-2', password_confirmation: 'synthetic-pass-2' }]);
+  expect(api.csrf.every((token) => token === CSRF)).toBe(true);
+  // Neither the contact nor the token reaches the address bar or browser storage.
+  expect(page.url()).toMatch(/\/reset-password$/);
+  expect(await page.evaluate(() => Object.keys(localStorage).concat(Object.keys(sessionStorage)).filter((k) => !k.startsWith('__next')))).toEqual([]);
+  await page.getByRole('main').getByRole('link', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible();
 });
 
 test('says the service cannot be reached and recovers on retry', async ({ page }) => {

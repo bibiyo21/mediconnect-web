@@ -19,7 +19,7 @@ export const LEGAL_VERSIONS: { privacyNotice: RegisterBody['accept_privacy_notic
 };
 
 /** Matches the server's resend limit (docs/authentication.md §3). */
-const RESEND_SECONDS = 60;
+export const RESEND_SECONDS = 60;
 
 const EMPTY_DETAILS: Details = { first_name: '', middle_name: '', last_name: '', date_of_birth: '', password: '', password_confirmation: '', accept: false };
 

@@ -1,0 +1,103 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ResetPasswordForm, UNKNOWN_OUTCOME } from '@/components/patient/ResetPasswordForm';
+import { SessionProvider } from '@/lib/session';
+
+const server = vi.hoisted(() => {
+  const state = { routes: {} as Record<string, () => Response>, calls: [] as { key: string; body: string }[] };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname.replace('/api/v1', '');
+    const key = `${request.method} ${path}`;
+    state.calls.push({ key, body: request.method === 'GET' ? '' : await request.text() });
+    if (path === '/sanctum/csrf-cookie') return new Response(null, { status: 204 });
+    const route = state.routes[key];
+    if (!route) throw new TypeError('network');
+    return route();
+  }) as typeof fetch;
+  return state;
+});
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const ok = (data: unknown, status = 200) => () => json(status, { success: true, data, meta: {}, message: null });
+const fail = (status: number, message: string, errors: Record<string, string[]> = {}) => () => json(status, { success: false, message, errors, code: 'ERROR' });
+
+const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const click = async (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+const called = (key: string) => server.calls.filter((c) => c.key === key);
+
+async function toPasswordStep() {
+  await act(async () => { render(<SessionProvider><ResetPasswordForm /></SessionProvider>); });
+  type('Email or mobile number', '0917 000 0000');
+  await click('Send code');
+  type('6-digit code', '123456');
+  await click('Verify');
+  type('New password', 'synthetic-pass-2');
+  type('Confirm new password', 'synthetic-pass-2');
+}
+
+beforeEach(() => {
+  server.routes = {
+    'GET /auth/me': fail(401, 'Unauthenticated.'),
+    'POST /auth/forgot-password': ok({ challenge_id: 'c1', channel: 'SMS', destination_masked: '+63*******000', expires_at: '2026-12-08T00:05:00Z' }, 202),
+    'POST /auth/otp/verify': ok({ verification_token: 'v'.repeat(64), expires_in_minutes: 10 }),
+    'POST /auth/reset-password': ok(null),
+  };
+  server.calls = [];
+});
+
+describe('password reset', () => {
+  it('checks the contact before sending anything', async () => {
+    await act(async () => { render(<SessionProvider><ResetPasswordForm /></SessionProvider>); });
+    type('Email or mobile number', '12345');
+    await click('Send code');
+    expect(screen.getByLabelText('Email or mobile number').getAttribute('aria-invalid')).toBe('true');
+    expect(called('POST /auth/forgot-password')).toHaveLength(0);
+  });
+
+  it('does not say whether the account exists, sends the token once and stores nothing', async () => {
+    await act(async () => { render(<SessionProvider><ResetPasswordForm /></SessionProvider>); });
+    type('Email or mobile number', '0917 000 0000');
+    await click('Send code');
+    expect(screen.getByText(/^If an account uses \+63\*+000, we have sent/)).toBeTruthy();
+    type('6-digit code', '123456');
+    await click('Verify');
+    type('New password', 'synthetic-pass-2');
+    type('Confirm new password', 'synthetic-pass-3');
+    await click('Change password');
+    expect(screen.getByText('The passwords do not match.')).toBeTruthy();
+    expect(called('POST /auth/reset-password')).toHaveLength(0);
+    type('Confirm new password', 'synthetic-pass-2');
+    await click('Change password');
+    expect(screen.getByText(/Your password was changed/)).toBeTruthy();
+    expect(JSON.parse(called('POST /auth/reset-password')[0].body)).toEqual({ mobile: '09170000000', verification_token: 'v'.repeat(64), password: 'synthetic-pass-2', password_confirmation: 'synthetic-pass-2' });
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it('keeps the checked code when the server refuses the password', async () => {
+    server.routes['POST /auth/reset-password'] = fail(422, 'Validation failed', { password: ['This password has appeared in a data leak.'] });
+    await toPasswordStep();
+    await click('Change password');
+    expect(screen.getByText('This password has appeared in a data leak.')).toBeTruthy();
+    server.routes['POST /auth/reset-password'] = ok(null);
+    await click('Change password');
+    expect(screen.getByText(/Your password was changed/)).toBeTruthy();
+    expect(called('POST /auth/otp/verify')).toHaveLength(1);
+  });
+
+  it('starts again when the verification has expired', async () => {
+    server.routes['POST /auth/reset-password'] = fail(422, 'Expired.', { verification_token: ['This verification has expired. Please request a new code.'] });
+    await toPasswordStep();
+    await click('Change password');
+    expect(screen.getByRole('heading', { name: 'Step 1 of 3: Your contact' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('This verification has expired. Please request a new code.');
+  });
+
+  it('does not claim failure when the outcome is unknown', async () => {
+    delete server.routes['POST /auth/reset-password'];
+    await toPasswordStep();
+    await click('Change password');
+    expect(screen.getByRole('alert').textContent).toBe(UNKNOWN_OUTCOME);
+    expect(screen.getByRole('link', { name: 'Sign in' })).toBeTruthy();
+  });
+});

@@ -139,6 +139,7 @@ export function SignInForm() {
       <TextField label="Email or mobile number" autoComplete="username" autoCapitalize="none" spellCheck={false} value={identifier} onChange={(e) => setIdentifier(e.target.value)} error={errors.identifier} />
       <TextField label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={errors.password} />
       <Button type="submit" loading={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
+      <p><Link href={withNext('/reset-password', window.location.search)}>Forgot your password?</Link></p>
       <p>New to MediConnect? <Link href={withNext('/register', window.location.search)}>Create an account</Link></p>
     </form>
   );

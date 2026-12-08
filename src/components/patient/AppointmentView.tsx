@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { MoveAppointment } from '@/components/patient/MoveAppointment';
 import { PaymentPanel } from '@/components/patient/PaymentPanel';
+import { RescheduleProposal } from '@/components/patient/RescheduleProposal';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
 import { formatFee, formatWhen, inDoubt, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
@@ -27,6 +28,8 @@ export function AppointmentView({ id }: { id: string }) {
   const [data, setData] = useState<AppointmentDetail | 'loading' | 'missing' | { error: string }>('loading');
   const [asking, setAsking] = useState(false);
   const [moving, setMoving] = useState(false);
+  // The id of the offer whose confirmation is open; it counts only while that offer is still shown.
+  const [answering, setAnswering] = useState<string | null>(null);
   const [reason, setReason] = useState<Reason | ''>('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
@@ -103,13 +106,30 @@ export function AppointmentView({ id }: { id: string }) {
   };
 
   const a = data;
+  const confirming = Boolean(a.reschedule_proposal && answering === a.reschedule_proposal.id);
   return (
     <div className="wrap">
       <p><Link href="/account/appointments">← My appointments</Link></p>
       <h1 ref={heading} tabIndex={-1}>Appointment {a.reference_code}</h1>
       {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
       {a.status === 'PENDING_PAYMENT' ? <p className="notice notice--warning" role="note">{unpaidMessage(a.hold_expires_at, a.timezone)}</p> : null}
-      {a.needs_rescheduling ? <p className="notice notice--warning" role="note">The clinic changed its schedule and this appointment needs a new time. {a.allowed_actions.includes('reschedule') ? 'Move it below, or contact the clinic.' : 'Contact the clinic.'}</p> : null}
+      {a.needs_rescheduling ? <p className="notice notice--warning" role="note">The clinic changed its schedule and this appointment needs a new time. {a.reschedule_proposal ? 'See the proposed time below.' : a.allowed_actions.includes('reschedule') ? 'Move it below, or contact the clinic.' : 'Contact the clinic.'}</p> : null}
+      {a.reschedule_proposal && !moving && !asking ? (
+        <RescheduleProposal
+          // A different offer starts again from the beginning.
+          key={a.reschedule_proposal.id}
+          appointment={a}
+          onRead={setData}
+          onAnswering={(open) => setAnswering(open ? (a.reschedule_proposal?.id ?? null) : null)}
+          onDone={async (result, reload) => {
+            setAnswering(null);
+            // Set before the reload, so it survives a reload that fails.
+            setMessage(result);
+            if (reload) await load();
+            heading.current?.focus();
+          }}
+        />
+      ) : null}
       <dl className="facts">
         <dt>Status</dt><dd>{STATUS_LABELS[a.status]}</dd>
         <dt>When</dt><dd>{formatWhen(a.starts_at, a.timezone)}</dd>
@@ -124,7 +144,7 @@ export function AppointmentView({ id }: { id: string }) {
 
       {a.payer_type === 'SELF_PAY' && a.fee.amount > 0 ? <PaymentPanel appointment={a} onChanged={load} /> : null}
 
-      {a.allowed_actions.includes('reschedule') && !asking ? (
+      {a.allowed_actions.includes('reschedule') && !asking && !confirming ? (
         moving ? (
           <MoveAppointment
             appointment={a}
@@ -140,7 +160,7 @@ export function AppointmentView({ id }: { id: string }) {
         )
       ) : null}
 
-      {a.allowed_actions.includes('cancel') && !moving ? (
+      {a.allowed_actions.includes('cancel') && !moving && !confirming ? (
         asking ? (
           <form ref={form} className="booking" onSubmit={(e) => void cancel(e)} noValidate>
             <h2>Cancel this appointment?</h2>

@@ -4,7 +4,7 @@ import { AppointmentList } from '@/components/patient/AppointmentList';
 import { AppointmentView } from '@/components/patient/AppointmentView';
 import { BookingFlow } from '@/components/patient/BookingFlow';
 import { ApiError } from '@/lib/api';
-import { formatFee, formatTime, keepsKey, unpaidMessage } from '@/lib/appointments';
+import { formatFee, formatTime, formatWhen, freeCancelAfterAccept, keepsKey, unpaidMessage } from '@/lib/appointments';
 import { afterSignIn, signInHref, withNext } from '@/lib/next';
 import { SessionProvider } from '@/lib/session';
 
@@ -19,7 +19,7 @@ vi.mock('next/navigation', () => ({
 
 const inTwoDays = new Date(Date.now() + 2 * 86400_000).toISOString();
 const slot = { slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, local_date: inTwoDays.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
-const appointment = { id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: inTwoDays, ends_at: inTwoDays, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: DOCTOR, display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: new Date(Date.now() + 600_000).toISOString(), cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null as string | null, needs_rescheduling: false, checked_in_at: null, history: [], allowed_actions: ['cancel'], doctor_service_mode_id: 'm1' };
+const appointment = { id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: inTwoDays, ends_at: inTwoDays, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: DOCTOR, display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: new Date(Date.now() + 600_000).toISOString(), cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null as string | null, needs_rescheduling: false, checked_in_at: null, history: [], reschedule_proposal: null as object | null, allowed_actions: ['cancel'], doctor_service_mode_id: 'm1' };
 
 type Reply = [number, object] | 'network';
 const ok = (data: unknown, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
@@ -518,6 +518,252 @@ describe('moving an appointment', () => {
     await press('Keep current time');
     await waitFor(() => expect(sent(RELEASE)).toHaveLength(1));
     const [first, second] = sent('POST /availability/holds');
+    expect(second).toEqual(first);
+  });
+});
+
+describe('a proposed new time', () => {
+  const later = new Date(Date.now() + 3 * 86400_000).toISOString();
+  const deadline = new Date(Date.now() + 3600_000).toISOString();
+  const cutoff = new Date(Date.now() + 2 * 86400_000).toISOString();
+  const proposal = { id: 'pr1', proposed_by: 'CLINIC', starts_at: later, ends_at: later, expires_at: deadline, free_cancel_until_if_accepted: cutoff };
+  const offered = { ...appointment, status: 'CONFIRMED', reschedule_proposal: proposal, allowed_actions: ['cancel', 'accept_reschedule', 'decline_reschedule'] };
+  const after = { ...appointment, status: 'CONFIRMED', starts_at: later, allowed_actions: ['cancel'] };
+  const read = `GET /appointments/${APPOINTMENT}`;
+  const accept = `POST /appointments/${APPOINTMENT}/reschedule-proposals/pr1/accept`;
+  const decline = `POST /appointments/${APPOINTMENT}/reschedule-proposals/pr1/decline`;
+
+  const view = () => render(<SessionProvider><AppointmentView id={APPOINTMENT} /></SessionProvider>);
+  const toConfirm = async () => {
+    view();
+    await press('Accept new time');
+    await screen.findByRole('heading', { name: 'Accept this new time?' });
+  };
+
+  beforeEach(() => {
+    routes[read] = [ok(offered)];
+  });
+
+  it('words the free-cancel rule without promising money', () => {
+    const now = new Date('2026-12-09T00:00:00Z');
+    expect(freeCancelAfterAccept(null)).toBe('This appointment has no fee.');
+    expect(freeCancelAfterAccept('2026-12-10T01:00:00Z', 'Asia/Manila', now)).toMatch(/free cancellation applies until Thu, Dec 10, 2026, 9:00 AM/);
+    expect(freeCancelAfterAccept('2026-12-08T01:00:00Z', 'Asia/Manila', now)).toMatch(/cannot cancel for free.*ended on/);
+    for (const until of [null, '2026-12-10T01:00:00Z', '2026-12-08T01:00:00Z']) expect(freeCancelAfterAccept(until, undefined, now)).not.toMatch(/refund|money/i);
+  });
+
+  it('shows the new time, the deadline and the free-cancel time', async () => {
+    view();
+    expect(await screen.findByRole('heading', { name: 'The clinic proposed a new time' })).toBeTruthy();
+    expect(screen.getByText(formatWhen(later))).toBeTruthy();
+    expect(screen.getByText(formatWhen(deadline))).toBeTruthy();
+    expect(screen.getByText(`If you accept, free cancellation applies until ${formatWhen(cutoff)}.`)).toBeTruthy();
+  });
+
+  it.each([
+    [['accept_reschedule'], true, false],
+    [['decline_reschedule'], false, true],
+    [[], false, false],
+  ])('offers only the listed actions %j', async (allowed_actions, accepts, declines) => {
+    routes[read] = [ok({ ...offered, allowed_actions })];
+    view();
+    await screen.findByRole('heading', { name: 'The clinic proposed a new time' });
+    expect(Boolean(screen.queryByRole('button', { name: 'Accept new time' }))).toBe(accepts);
+    expect(Boolean(screen.queryByRole('button', { name: 'Decline' }))).toBe(declines);
+  });
+
+  it('reads the appointment again before the confirmation and shows what it says then', async () => {
+    const past = new Date(Date.now() - 3600_000).toISOString();
+    routes[read] = [ok(offered), ok({ ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: past } })];
+    await toConfirm();
+    expect(sent(read)).toHaveLength(2);
+    expect(screen.getByText(/you cannot cancel for free/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel appointment' })).toBeNull();
+    expect(sent(accept)).toHaveLength(0);
+  });
+
+  it.each([
+    ['gone', { ...after, allowed_actions: ['cancel'] }, /no longer open/],
+    ['replaced', { ...offered, reschedule_proposal: { ...proposal, id: 'pr2' } }, /changed while you were looking/],
+    ['no longer acceptable', { ...offered, allowed_actions: ['decline_reschedule'] }, /changed while you were looking/],
+  ])('does not open the confirmation when the offer is %s', async (_, fresh, text) => {
+    routes[read] = [ok(offered), ok(fresh)];
+    view();
+    await press('Accept new time');
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Yes, accept new time' })).toBeNull();
+  });
+
+  it('stays on the offer when the fresh read fails', async () => {
+    routes[read] = [ok(offered), 'network'];
+    view();
+    await press('Accept new time');
+    expect(await screen.findByText(/could not reach MediConnect/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Accept new time' })).toBeTruthy();
+  });
+
+  it('retries an unanswered accept with the same key and then says it moved', async () => {
+    // Load, review, one check before each of the three sends, then the reload.
+    routes[read] = [ok(offered), ok(offered), ok(offered), ok(offered), ok(offered), ok(after)];
+    routes[accept] = ['network', refuse(429, 'RATE_LIMITED', 'x'), ok(after)];
+    await toConfirm();
+    await press('Yes, accept new time');
+    expect(await screen.findByText(/do not know whether your appointment was moved/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Go back' }) as HTMLButtonElement).disabled).toBe(true);
+    await press('Yes, accept new time');
+    expect(await screen.findByText(/Too many attempts/)).toBeTruthy();
+    await press('Yes, accept new time');
+    expect(await screen.findByText(`Your appointment was moved to ${formatWhen(later)}.`)).toBeTruthy();
+    const keys = sent(accept).map((c) => c.key);
+    expect(keys[0]).toBeTruthy();
+    expect(new Set(keys).size).toBe(1);
+    expect(screen.queryByRole('heading', { name: /proposed a new time/ })).toBeNull();
+  });
+
+  it('asks to check the time when an unanswered accept then finds the offer closed', async () => {
+    // The check before the retry already finds the offer closed; the retry is still sent.
+    routes[read] = [ok(offered), ok(offered), ok(offered), ok(after)];
+    routes[accept] = ['network', refuse(409, 'INVALID_STATE_TRANSITION', 'x', 'proposal_closed')];
+    await toConfirm();
+    await press('Yes, accept new time');
+    await screen.findByText(/do not know whether/);
+    await press('Yes, accept new time');
+    expect(await screen.findByText(/could not tell whether your earlier answer/)).toBeTruthy();
+  });
+
+  it.each([
+    [409, 'INVALID_STATE_TRANSITION', 'proposal_closed', /no longer open/],
+    [409, 'INVALID_STATE_TRANSITION', 'reschedule_price_differs', /fee for this service has changed/],
+    [409, 'SLOT_UNAVAILABLE', undefined, /proposed time is no longer available/],
+    [404, 'NOT_FOUND', undefined, /no longer open/],
+  ])('explains a refusal %i %s %s and reads the appointment again', async (status, code, reason, text) => {
+    routes[accept] = [refuse(status, code, 'x', reason)];
+    await toConfirm();
+    await press('Yes, accept new time');
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(sent(read)).toHaveLength(4);
+  });
+
+  it('sends nothing and asks again when the free-cancel rule changed under the confirmation', async () => {
+    const past = new Date(Date.now() - 3600_000).toISOString();
+    const lapsed = { ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: past } };
+    routes[read] = [ok(offered), ok(offered), ok(lapsed), ok(lapsed), ok(after)];
+    routes[accept] = [ok(after)];
+    await toConfirm();
+    await press('Yes, accept new time');
+    expect(await screen.findByText(/What happens if you accept has changed/)).toBeTruthy();
+    expect(screen.getByText(/you cannot cancel for free/)).toBeTruthy();
+    expect(screen.queryByText(/free cancellation applies until/)).toBeNull();
+    expect(sent(accept)).toHaveLength(0);
+    await press('Yes, accept new time');
+    expect(await screen.findByText(/Your appointment was moved to/)).toBeTruthy();
+    expect(sent(accept)).toHaveLength(1);
+  });
+
+  it('sends nothing when the shown free-cancel time passes while the confirmation is open', async () => {
+    const soon = { ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: new Date(Date.now() + 60_000).toISOString() } };
+    routes[read] = [ok(soon)];
+    await toConfirm();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 120_000 });
+    try {
+      await press('Yes, accept new time');
+      // The clock stays moved until the check has answered.
+      expect(await screen.findByText(/What happens if you accept has changed/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(sent(accept)).toHaveLength(0);
+  });
+
+  it.each([
+    ['gone', after, /no longer open/],
+    ['replaced', { ...offered, reschedule_proposal: { ...proposal, id: 'pr2' } }, /changed while you were looking/],
+    ['no longer acceptable', { ...offered, allowed_actions: ['decline_reschedule'] }, /changed while you were looking/],
+  ])('sends nothing when the offer is %s by the time of "Yes"', async (_, fresh, text) => {
+    routes[read] = [ok(offered), ok(offered), ok(fresh)];
+    await toConfirm();
+    await press('Yes, accept new time');
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Yes, accept new time' })).toBeNull();
+    expect(sent(accept)).toHaveLength(0);
+  });
+
+  it('sends nothing when the check before accepting fails', async () => {
+    routes[read] = [ok(offered), ok(offered), 'network'];
+    await toConfirm();
+    await press('Yes, accept new time');
+    expect(await screen.findByText(/could not reach MediConnect/)).toBeTruthy();
+    expect(sent(accept)).toHaveLength(0);
+  });
+
+  it('keeps the in-doubt message and the reload way out while the retry cannot read', async () => {
+    routes[read] = [ok(offered), ok(offered), ok(offered), 'network'];
+    routes[accept] = ['network'];
+    await toConfirm();
+    await press('Yes, accept new time');
+    await screen.findByText(/reload this page to see where it stands/);
+    await press('Yes, accept new time');
+    expect(await screen.findByText(/reload this page to see where it stands/)).toBeTruthy();
+    expect(sent(accept)).toHaveLength(1);
+  });
+
+  it('says a proposed time can only be declined', async () => {
+    routes[read] = [ok({ ...offered, allowed_actions: ['decline_reschedule'] })];
+    view();
+    expect(await screen.findByText('This proposed time can no longer be accepted. Contact the clinic.')).toBeTruthy();
+  });
+
+  it('says a free appointment has no fee', async () => {
+    routes[read] = [ok({ ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: null } })];
+    view();
+    expect(await screen.findByText('This appointment has no fee.')).toBeTruthy();
+  });
+
+  it.each([
+    [409, 'INVALID_STATE_TRANSITION', 'proposal_closed'],
+    [404, 'NOT_FOUND', undefined],
+  ])('asks to check when an unanswered decline then gets %i %s', async (status, code, reason) => {
+    routes[decline] = ['network', refuse(status, code, 'x', reason)];
+    view();
+    await press('Decline');
+    await press('Yes, decline it');
+    await screen.findByText(/do not know whether your answer was received/);
+    await press('Yes, decline it');
+    expect(await screen.findByText(/could not tell whether your earlier answer/)).toBeTruthy();
+  });
+
+  it('asks to press again after a concurrent change, with the same key', async () => {
+    routes[decline] = [refuse(409, 'CONCURRENT_MODIFICATION', 'x'), ok(appointment)];
+    view();
+    await press('Decline');
+    await press('Yes, decline it');
+    expect(await screen.findByText(/changed at the same time/)).toBeTruthy();
+    await press('Yes, decline it');
+    await screen.findByText(/You declined the new time/);
+    const [first, second] = sent(decline);
+    expect(second).toEqual(first);
+  });
+
+  it('checks the session again after a 401', async () => {
+    routes[decline] = [refuse(401, 'UNAUTHENTICATED', 'x')];
+    view();
+    await press('Decline');
+    const before = sent('GET /auth/me').length;
+    await press('Yes, decline it');
+    await waitFor(() => expect(sent('GET /auth/me').length).toBeGreaterThan(before));
+  });
+
+  it('declines after a confirmation, retrying with the same key', async () => {
+    routes[read] = [ok(offered), ok({ ...appointment, status: 'CONFIRMED', allowed_actions: ['cancel'] })];
+    routes[decline] = ['network', ok(appointment)];
+    view();
+    await press('Decline');
+    expect(sent(decline)).toHaveLength(0);
+    await press('Yes, decline it');
+    expect(await screen.findByText(/do not know whether your answer was received/)).toBeTruthy();
+    await press('Yes, decline it');
+    expect(await screen.findByText('You declined the new time. Your appointment has not changed.')).toBeTruthy();
+    const [first, second] = sent(decline);
     expect(second).toEqual(first);
   });
 });

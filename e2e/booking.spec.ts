@@ -12,6 +12,7 @@ const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Acces
 
 const day = new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10);
 const startsAt = `${day}T01:00:00Z`; // 9:00 AM in Manila
+const proposedAt = `${day}T03:00:00Z`; // 11:00 AM in Manila
 const slot = { slot_id: SLOT, starts_at: startsAt, ends_at: `${day}T01:20:00Z`, local_date: day, timezone: 'Asia/Manila', clinic_location_id: LOCATION, doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
 const base = {
   id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: startsAt, ends_at: slot.ends_at, timezone: 'Asia/Manila',
@@ -20,8 +21,8 @@ const base = {
   payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, doctor_service_mode_id: 'm1',
 };
 
-async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean; confirmed?: boolean; move?: [number, string, string, string?][]; payment?: boolean } = {}) {
-  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [], moveRefused: false, payment: null as null | 'PENDING' | 'PAID' };
+async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean; confirmed?: boolean; move?: [number, string, string, string?][]; payment?: boolean; proposal?: boolean } = {}) {
+  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [], moveRefused: false, payment: null as null | 'PENDING' | 'PAID', answered: null as null | 'accept' | 'decline', lostAccept: true };
   const holdExpires = () => new Date(Date.now() + 600_000).toISOString();
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
@@ -67,8 +68,25 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
         return state.payment ? ok(paymentOf(state.payment)) : fail(404, 'NOT_FOUND', 'Not found.');
       case 'GET /appointments':
         return ok([appointment], 200, { next_cursor: null });
+      case `POST /appointments/${APPOINTMENT}/reschedule-proposals/pr1/accept`:
+        // The first answer is lost, so the retry must carry the same key.
+        if (state.lostAccept) {
+          state.lostAccept = false;
+          return route.abort();
+        }
+        state.answered = 'accept';
+        return ok({ ...appointment, status: 'CONFIRMED', starts_at: proposedAt });
+      case `POST /appointments/${APPOINTMENT}/reschedule-proposals/pr1/decline`:
+        state.answered = 'decline';
+        return ok(appointment);
       case `GET /appointments/${APPOINTMENT}`:
-        return ok({ ...appointment, ...(options.confirmed || state.payment === 'PAID' ? { status: 'CONFIRMED', hold_expires_at: null } : {}), history: [], allowed_actions: state.cancelled ? [] : options.confirmed ? ['cancel', 'reschedule'] : state.payment === 'PAID' ? ['cancel'] : ['pay', 'cancel'] });
+        if (options.proposal) {
+          const open = state.answered === null;
+          return ok({ ...appointment, status: 'CONFIRMED', hold_expires_at: null, history: [], ...(state.answered === 'accept' ? { starts_at: proposedAt } : {}),
+            reschedule_proposal: open ? { id: 'pr1', proposed_by: 'CLINIC', starts_at: proposedAt, ends_at: proposedAt, expires_at: new Date(Date.now() + 3600_000).toISOString(), free_cancel_until_if_accepted: `${day}T00:00:00Z` } : null,
+            allowed_actions: open ? ['cancel', 'accept_reschedule', 'decline_reschedule'] : ['cancel'] });
+        }
+        return ok({ ...appointment, ...(options.confirmed || state.payment === 'PAID' ? { status: 'CONFIRMED', hold_expires_at: null } : {}), history: [], reschedule_proposal: null, allowed_actions: state.cancelled ? [] : options.confirmed ? ['cancel', 'reschedule'] : state.payment === 'PAID' ? ['cancel'] : ['pay', 'cancel'] });
       case `POST /appointments/${APPOINTMENT}/reschedule`: {
         const refusal = state.move.shift();
         if (refusal) state.moveRefused = true;
@@ -102,6 +120,8 @@ async function checkPage(page: Page) {
 }
 
 test('from the profile: pick a time, sign in, come back, hold, book and see it is not confirmed', async ({ page }) => {
+  // No colour transitions: a link appearing under the pointer was scanned mid-fade and failed contrast now and then.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   const api = await mockApi(page);
   await page.goto(`/doctors/${DOCTOR}`);
   await page.getByRole('link', { name: 'See in-person times' }).click();
@@ -229,5 +249,37 @@ test('pay for a waiting booking: confirmed only after the server says so', async
   await page.getByRole('button', { name: 'Check payment status' }).click();
   await expect(page.getByText('Your appointment is confirmed.', { exact: false })).toBeVisible();
   await expect(link).toHaveCount(0);
+  await checkPage(page);
+});
+
+test('a proposed new time: read, confirm by keyboard, retry a lost answer and see it moved', async ({ page }) => {
+  const api = await mockApi(page, { signedIn: true, proposal: true });
+  await page.goto(`/account/appointments/${APPOINTMENT}`);
+  await expect(page.getByRole('heading', { name: 'The clinic proposed a new time' })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('free cancellation applies until', { exact: false })).toBeVisible();
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Accept new time' }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Accept this new time?' })).toBeFocused();
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Yes, accept new time' }).press('Enter');
+  await expect(page.getByText('We do not know whether your appointment was moved', { exact: false })).toBeVisible();
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Yes, accept new time' }).press('Enter');
+  await expect(page.getByText('Your appointment was moved to', { exact: false })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'The clinic proposed a new time' })).toHaveCount(0);
+  await checkPage(page);
+  const keys = api.keys.filter(Boolean);
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+});
+
+test('decline a proposed new time', async ({ page }) => {
+  await mockApi(page, { signedIn: true, proposal: true });
+  await page.goto(`/account/appointments/${APPOINTMENT}`);
+  await page.getByRole('button', { name: 'Decline' }).click({ timeout: 15_000 });
+  await expect(page.getByRole('heading', { name: 'Decline this new time?' })).toBeFocused();
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Yes, decline it' }).click();
+  await expect(page.getByText('You declined the new time. Your appointment has not changed.')).toBeVisible();
   await checkPage(page);
 });

@@ -96,11 +96,11 @@ describe('booking', () => {
     await screen.findByRole('option', { name: 'Mia Testpatient' });
     fireEvent.change(screen.getByLabelText('Who is the visit for?'), { target: { value: 'dep1' } });
     await press('Hold this time');
-    expect(await screen.findByText(/will be released at .* and you will not have a visit/)).toBeTruthy();
+    expect(await screen.findByText(/An unpaid time is released and you will not have a visit/)).toBeTruthy();
     await press('Reserve this time');
     expect(await screen.findByText(/do not know whether your booking was made/)).toBeTruthy();
     await press('Reserve this time');
-    expect(await screen.findByRole('heading', { name: 'Not booked: online payment is not available yet' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Waiting for payment (not confirmed)' })).toBeTruthy();
     expect(screen.getByText(/You do not have a visit/)).toBeTruthy();
     expect(screen.queryByText('Appointment confirmed')).toBeNull();
 
@@ -272,7 +272,7 @@ describe('cancel', () => {
     expect(second).toEqual(first);
   });
 
-  it('never mentions a refund, since nothing can be paid yet', async () => {
+  it('never mentions a refund, when no money was taken', async () => {
     routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment), ok({ ...appointment, status: 'CANCELLED', refund_eligibility: 'NONE', allowed_actions: [] })];
     routes[`POST /appointments/${APPOINTMENT}/cancel`] = [ok(appointment)];
     view();

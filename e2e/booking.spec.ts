@@ -20,8 +20,8 @@ const base = {
   payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, doctor_service_mode_id: 'm1',
 };
 
-async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean; confirmed?: boolean; move?: [number, string, string, string?][] } = {}) {
-  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [], moveRefused: false };
+async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean; confirmed?: boolean; move?: [number, string, string, string?][]; payment?: boolean } = {}) {
+  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [], moveRefused: false, payment: null as null | 'PENDING' | 'PAID' };
   const holdExpires = () => new Date(Date.now() + 600_000).toISOString();
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
@@ -60,10 +60,15 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
         const refusal = state.book.shift();
         return refusal ? fail(...refusal) : ok(appointment, 201);
       }
+      case 'POST /payments':
+        state.payment = 'PENDING';
+        return ok(paymentOf('PENDING'), 201);
+      case `GET /appointments/${APPOINTMENT}/payment`:
+        return state.payment ? ok(paymentOf(state.payment)) : fail(404, 'NOT_FOUND', 'Not found.');
       case 'GET /appointments':
         return ok([appointment], 200, { next_cursor: null });
       case `GET /appointments/${APPOINTMENT}`:
-        return ok({ ...appointment, ...(options.confirmed ? { status: 'CONFIRMED', hold_expires_at: null } : {}), history: [], allowed_actions: state.cancelled ? [] : options.confirmed ? ['cancel', 'reschedule'] : ['cancel'] });
+        return ok({ ...appointment, ...(options.confirmed || state.payment === 'PAID' ? { status: 'CONFIRMED', hold_expires_at: null } : {}), history: [], allowed_actions: state.cancelled ? [] : options.confirmed ? ['cancel', 'reschedule'] : ['cancel'] });
       case `POST /appointments/${APPOINTMENT}/reschedule`: {
         const refusal = state.move.shift();
         if (refusal) state.moveRefused = true;
@@ -79,6 +84,15 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
     }
   });
   return state;
+}
+
+function paymentOf(status: 'PENDING' | 'PAID') {
+  const paid = status === 'PAID';
+  return {
+    id: 'pay1', payable_type: 'APPOINTMENT', payable_id: APPOINTMENT, method: 'GCASH', amount: base.fee, status,
+    appointment_status: paid ? 'CONFIRMED' : 'PENDING_PAYMENT', expires_at: new Date(Date.now() + 900_000).toISOString(), paid_at: paid ? new Date().toISOString() : null,
+    next_action: paid ? null : { type: 'REDIRECT', url: 'https://fake-gateway.invalid/checkout/fake_pay_1' }, refund: null,
+  };
 }
 
 async function checkPage(page: Page) {
@@ -110,9 +124,10 @@ test('from the profile: pick a time, sign in, come back, hold, book and see it i
   await checkPage(page);
   await page.getByRole('button', { name: 'Reserve this time' }).click();
 
-  await expect(page.getByRole('heading', { name: 'Not booked: online payment is not available yet' })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Waiting for payment (not confirmed)' })).toBeFocused();
   await expect(page.getByText('You do not have a visit', { exact: false })).toBeVisible();
   await expect(page.getByText('₱650.00')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Go to payment' })).toHaveAttribute('href', `/account/appointments/${APPOINTMENT}`);
   await checkPage(page);
   expect(api.keys.filter(Boolean)).toHaveLength(2);
 });
@@ -146,7 +161,7 @@ test('unanswered requests: the hold is locked for a retry, and an unknown bookin
 test('list, open and cancel an appointment', async ({ page }) => {
   await mockApi(page, { signedIn: true });
   await page.goto('/account/appointments');
-  await expect(page.getByText('Not booked: online payment is not available yet')).toBeVisible();
+  await expect(page.getByText('Waiting for payment (not confirmed)')).toBeVisible();
   await checkPage(page);
   await page.getByRole('link', { name: /9:00 AM/ }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Appointment MCTEST2345' })).toBeVisible({ timeout: 15_000 });
@@ -195,4 +210,24 @@ test('move an appointment: a refusal is explained, then a new time is confirmed'
   await expect(page.getByText('Your appointment was moved to', { exact: false })).toBeVisible();
   await checkPage(page);
   expect(new Set(api.keys.filter(Boolean)).size).toBe(4);
+});
+
+test('pay for a waiting booking: confirmed only after the server says so', async ({ page }) => {
+  const api = await mockApi(page, { signedIn: true });
+  await page.goto(`/account/appointments/${APPOINTMENT}`);
+  await expect(page.getByRole('heading', { name: 'Payment' })).toBeVisible({ timeout: 15_000 });
+  await checkPage(page);
+  await page.getByLabel('Payment method').selectOption('GCASH');
+  await page.getByRole('button', { name: 'Continue to payment' }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Payment' })).toBeFocused();
+  const link = page.getByRole('link', { name: 'Open the payment page (new tab)' });
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(page.getByText('is not confirmed yet', { exact: false })).toBeVisible();
+  await checkPage(page);
+  expect(api.keys.filter(Boolean)).toHaveLength(1);
+  api.payment = 'PAID';
+  await page.getByRole('button', { name: 'Check payment status' }).click();
+  await expect(page.getByText('Your appointment is confirmed.', { exact: false })).toBeVisible();
+  await expect(link).toHaveCount(0);
+  await checkPage(page);
 });

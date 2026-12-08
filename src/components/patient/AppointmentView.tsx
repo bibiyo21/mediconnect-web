@@ -4,6 +4,7 @@ import type { components } from '@mediconnect/api-types';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { MoveAppointment } from '@/components/patient/MoveAppointment';
+import { PaymentPanel } from '@/components/patient/PaymentPanel';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
 import { formatFee, formatWhen, inDoubt, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
@@ -118,8 +119,10 @@ export function AppointmentView({ id }: { id: string }) {
         <dt>Patient</dt><dd>{a.patient.first_name} {a.patient.last_name}</dd>
         <dt>Payment</dt><dd>{a.payer_type === 'HMO' ? 'HMO (coverage is confirmed by the clinic)' : 'Self-pay'}</dd>
         <dt>Fee</dt><dd>{formatFee(a.fee)}</dd>
-        {/* refund_eligibility stays hidden until the API says money was paid: nothing can be paid yet. */}
+        {/* refund_eligibility is what the policy allows, not money returned; PaymentPanel shows real refunds. */}
       </dl>
+
+      {a.payer_type === 'SELF_PAY' && a.fee.amount > 0 ? <PaymentPanel appointment={a} onChanged={load} /> : null}
 
       {a.allowed_actions.includes('reschedule') && !asking ? (
         moving ? (

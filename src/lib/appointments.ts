@@ -6,9 +6,10 @@ import { ApiError, post, type PostData } from './api';
 export type Appointment = components['schemas']['AppointmentResource'];
 export type AppointmentDetail = components['schemas']['AppointmentDetailResource'];
 export type Dependent = components['schemas']['DependentResource'];
+export type Payment = components['schemas']['PaymentResource'];
 
 export const STATUS_LABELS: Record<Appointment['status'], string> = {
-  PENDING_PAYMENT: 'Not booked: online payment is not available yet',
+  PENDING_PAYMENT: 'Waiting for payment (not confirmed)',
   PENDING_CONFIRMATION: 'Waiting for the clinic (not confirmed)',
   CONFIRMED: 'Confirmed',
   CHECKED_IN: 'Checked in',
@@ -42,15 +43,15 @@ export const formatDate = (iso: string, timeZone = 'Asia/Manila') => inZone(iso,
 /** "Tue, Nov 24, 2026, 9:00 AM (Philippine time)". */
 export const formatWhen = (iso: string, timeZone = 'Asia/Manila') => `${formatDate(iso, timeZone)}, ${formatTime(iso, timeZone)} (${zoneName(timeZone)})`;
 
-/** What an unpaid booking really is. Shown after booking and on the appointment page. Nothing here may suggest it can be paid. */
+/** What an unpaid booking really is. Shown after booking and on the appointment page. Never promise that paying will work: no real provider is live yet (D-05). */
 export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, now: Date = new Date()): string {
-  const base = 'You do not have a visit: this is not confirmed, and online payment is not available yet.';
-  const next = 'Contact the clinic to book a visit.';
+  const base = 'You do not have a visit yet: this is not confirmed until your payment is.';
+  const next = 'If you cannot pay online, contact the clinic.';
   if (!holdExpiresAt) return `${base} ${next}`;
   const at = formatWhen(holdExpiresAt, timeZone);
   return Date.parse(holdExpiresAt) > now.getTime()
     ? `${base} The time is reserved until ${at}, then it is released. ${next}`
-    : `${base} The reservation ended at ${at}, so the time is being released. ${next}`;
+    : `${base} The reservation ended at ${at}, so the time is being released. Book again, or contact the clinic.`;
 }
 
 /**

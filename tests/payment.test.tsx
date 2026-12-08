@@ -1,0 +1,244 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppointmentView } from '@/components/patient/AppointmentView';
+import { SessionProvider } from '@/lib/session';
+
+const ID = '01a1ed01-0000-7000-8000-0000000000a1';
+const soon = new Date(Date.now() + 600_000).toISOString();
+const appointment = { id: ID, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: soon, ends_at: soon, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: soon, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], allowed_actions: ['cancel'], doctor_service_mode_id: 'm1' };
+const URL_ = 'https://fake-gateway.invalid/checkout/fake_pay_1';
+const payment = { id: 'pay1', payable_type: 'APPOINTMENT', payable_id: ID, method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT', expires_at: soon, paid_at: null, next_action: { type: 'REDIRECT', url: URL_ } as { type: string; url: string } | null, refund: null as object | null };
+const paid = { ...payment, status: 'PAID', appointment_status: 'CONFIRMED', next_action: null };
+
+type Reply = [number, object] | 'network';
+const ok = (data: unknown, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
+const refuse = (status: number, code: string, reason_code?: string): Reply => [status, { success: false, code, message: 'x', errors: {}, reason_code }];
+const none = refuse(404, 'NOT_FOUND');
+const PAYMENT = `GET /appointments/${ID}/payment`;
+const APPOINTMENT = `GET /appointments/${ID}`;
+
+let routes: Record<string, Reply[]>;
+let calls: { route: string; key: string | undefined; body: unknown }[];
+
+beforeEach(() => {
+  calls = [];
+  routes = { 'GET /auth/me': [ok({ id: 'u1' })], [APPOINTMENT]: [ok(appointment)], [PAYMENT]: [none], 'POST /payments': [ok(payment, 201)] };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    const path = new URL(url).pathname.replace('/api/v1', '');
+    if (path === '/sanctum/csrf-cookie') return new Response(null, { status: 204 });
+    const route = `${init.method ?? 'GET'} ${path}`;
+    calls.push({ route, key: (init.headers as Record<string, string>)?.['Idempotency-Key'], body: init.body ? JSON.parse(String(init.body)) : undefined });
+    const queue = routes[route] ?? [none];
+    const reply = queue.length > 1 ? queue.shift()! : queue[0];
+    if (reply === 'network') throw new TypeError('offline');
+    return Response.json(reply[1], { status: reply[0] });
+  }));
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const view = () => render(<SessionProvider><AppointmentView id={ID} /></SessionProvider>);
+const posts = () => calls.filter((c) => c.route === 'POST /payments');
+const pay = async (method = 'GCASH', button = 'Continue to payment') => {
+  fireEvent.change(await screen.findByLabelText('Payment method'), { target: { value: method } });
+  fireEvent.click(screen.getByRole('button', { name: button }));
+};
+
+describe('paying for an appointment', () => {
+  it('asks for a method, sends no money fields and links to the provider without calling it paid', async () => {
+    view();
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to payment' }));
+    expect(screen.getByText('Choose how to pay.')).toBeTruthy();
+    expect(posts()).toHaveLength(0);
+    await pay();
+    const link = await screen.findByRole('link', { name: /Open the payment page/ });
+    expect(link.getAttribute('href')).toBe(URL_);
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(posts()[0].body).toEqual({ payable_type: 'APPOINTMENT', payable_id: ID, method: 'GCASH' });
+    expect(posts()[0].key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(screen.getByText(/is not confirmed yet/)).toBeTruthy();
+    expect(screen.queryByText(/appointment is confirmed/)).toBeNull();
+    expect(screen.queryByLabelText('Payment method')).toBeNull();
+  });
+
+  it('shows confirmed only after the server says so, by polling', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    routes[PAYMENT] = [ok(payment), ok(paid)];
+    routes[APPOINTMENT] = [ok(appointment), ok({ ...appointment, status: 'CONFIRMED', hold_expires_at: null })];
+    view();
+    await screen.findByText(/is not confirmed yet/);
+    await act(() => vi.advanceTimersByTimeAsync(12_000));
+    expect(await screen.findByText(/Your appointment is confirmed/)).toBeTruthy();
+    expect(screen.getByText('Confirmed')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
+  });
+
+  it('retries an unknown outcome with the same key and a locked method', async () => {
+    routes['POST /payments'] = ['network', ok(payment, 201)];
+    view();
+    await pay();
+    expect(await screen.findByText(/We do not know whether the payment was started/)).toBeTruthy();
+    expect((screen.getByLabelText('Payment method') as HTMLSelectElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByRole('link', { name: /Open the payment page/ });
+    expect(posts()).toHaveLength(2);
+    expect(posts()[1].key).toBe(posts()[0].key);
+  });
+
+  it('says plainly when online payment is unavailable', async () => {
+    routes['POST /payments'] = [refuse(503, 'DEPENDENCY_UNAVAILABLE')];
+    view();
+    await pay();
+    expect(await screen.findByText(/Online payment is not available right now/)).toBeTruthy();
+  });
+
+  it('shows the open payment when another method is already in progress', async () => {
+    routes[PAYMENT] = [none, ok(payment)];
+    routes['POST /payments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'payment_in_progress')];
+    view();
+    await pay('MAYA');
+    expect(await screen.findByText(/another method is already in progress/)).toBeTruthy();
+    expect(screen.getByText(/Your GCash payment/)).toBeTruthy();
+  });
+
+  it.each([['FAILED', /did not go through/], ['EXPIRED', /payment expired/], ['CANCELLED', /was cancelled/]])('shows a %s payment and lets the patient try again', async (status, text) => {
+    routes[PAYMENT] = [ok({ ...payment, status, next_action: null })];
+    view();
+    expect(await screen.findByText(text)).toBeTruthy();
+    await pay('MAYA');
+    await waitFor(() => expect(posts()).toHaveLength(1));
+  });
+
+  it('gets the link again with the same method when the server has none', async () => {
+    routes[PAYMENT] = [ok({ ...payment, status: 'INITIATED', next_action: null })];
+    view();
+    fireEvent.click(await screen.findByRole('button', { name: 'Get the payment link again' }));
+    await screen.findByRole('link', { name: /Open the payment page/ });
+    expect(posts()[0].body).toMatchObject({ method: 'GCASH' });
+  });
+
+  it('never follows a script address', async () => {
+    routes[PAYMENT] = [ok({ ...payment, next_action: { type: 'DEEP_LINK', url: 'javascript:alert(1)' } })];
+    view();
+    await screen.findByText(/is not confirmed yet/);
+    expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
+  });
+
+  it('does not offer payment when the payment state cannot be read', async () => {
+    routes[PAYMENT] = [refuse(500, 'SERVER_ERROR'), none];
+    view();
+    expect(await screen.findByText(/Do not pay again until/)).toBeTruthy();
+    expect(screen.queryByLabelText('Payment method')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByLabelText('Payment method')).toBeTruthy();
+  });
+
+  it('offers a new booking, not payment, after the reservation ended', async () => {
+    routes[APPOINTMENT] = [ok({ ...appointment, status: 'EXPIRED', hold_expires_at: null })];
+    view();
+    expect((await screen.findByRole('link', { name: 'Book a new time' })).getAttribute('href')).toBe('/book/d1');
+    expect(screen.queryByLabelText('Payment method')).toBeNull();
+  });
+
+  it('reports a refund as not completed until it is', async () => {
+    routes[APPOINTMENT] = [ok({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
+    routes[PAYMENT] = [ok({ ...paid, appointment_status: 'CANCELLED', refund: { status: 'PROCESSING', reason_code: 'CAPTURE_ON_CANCELLED_BOOKING', amount: payment.amount } })];
+    view();
+    expect(await screen.findByText(/A refund of ₱650.00 is recorded but not completed yet/)).toBeTruthy();
+  });
+
+  it('uses a new key after the server showed the payment of a lost request', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    routes['POST /payments'] = ['network', ok(payment, 201)];
+    routes[PAYMENT] = [none, ok(payment), ok({ ...payment, status: 'FAILED', next_action: null })];
+    view();
+    await pay();
+    await screen.findByText(/is not confirmed yet/);
+    await act(() => vi.advanceTimersByTimeAsync(12_000));
+    await screen.findByText(/did not go through/);
+    await pay();
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[1].key).not.toBe(posts()[0].key);
+  });
+
+  it('keeps the key after a concurrent change', async () => {
+    routes['POST /payments'] = [refuse(409, 'CONCURRENT_MODIFICATION'), ok(payment, 201)];
+    view();
+    await pay();
+    await screen.findByText(/being changed at the same time/);
+    await pay();
+    await screen.findByRole('link', { name: /Open the payment page/ });
+    expect(posts()[1].key).toBe(posts()[0].key);
+  });
+
+  it.each([['hold_expired', /reserved time has ended, so/], ['not_awaiting_payment', /no longer waiting for payment/]])('explains a %s refusal', async (reason, text) => {
+    routes['POST /payments'] = [refuse(409, 'INVALID_STATE_TRANSITION', reason)];
+    view();
+    await pay();
+    expect(await screen.findByText(text)).toBeTruthy();
+  });
+
+  it('pauses polling in a hidden tab, then stops after the limit and says so', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    routes[PAYMENT] = [ok(payment)];
+    const reads = () => calls.filter((c) => c.route === PAYMENT).length;
+    view();
+    await screen.findByText(/is not confirmed yet/);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(reads()).toBe(1);
+    hidden.mockReturnValue(false);
+    await act(() => vi.advanceTimersByTimeAsync(12_000 * 50));
+    expect(screen.getByText(/We stopped checking automatically/)).toBeTruthy();
+    expect(screen.queryByText(/This page updates/)).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(reads()).toBe(51);
+    hidden.mockRestore();
+  });
+
+  it.each([['REDIRECT', 'http://pay.example.test/x'], ['DEEP_LINK', 'intent://pay']])('refuses a %s link to %s and sends the patient to the clinic, not into a retry', async (type, url) => {
+    routes[PAYMENT] = [ok({ ...payment, next_action: { type, url } })];
+    view();
+    expect(await screen.findByText(/We cannot open this payment link here/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Get the payment link again' })).toBeNull();
+  });
+
+  it('warns not to pay an open payment on a cancelled booking', async () => {
+    routes[APPOINTMENT] = [ok({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
+    routes[PAYMENT] = [ok({ ...payment, appointment_status: 'CANCELLED', next_action: null })];
+    view();
+    expect(await screen.findByText(/Do not pay on the provider/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Get the payment link again' })).toBeNull();
+  });
+
+  it('hides the panel when the server forbids it', async () => {
+    routes[PAYMENT] = [refuse(403, 'FORBIDDEN')];
+    view();
+    await screen.findByRole('heading', { level: 1 });
+    await waitFor(() => expect(calls.some((c) => c.route === PAYMENT)).toBe(true));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Payment' })).toBeNull());
+  });
+
+  it.each([
+    [null, /The appointment is cancelled\. Contact the clinic about a refund/],
+    ['SUCCEEDED', /₱650.00 was refunded/],
+    ['FAILED', /A refund of ₱650.00 did not go through/],
+  ])('words a paid, cancelled booking with refund %s', async (refund, text) => {
+    routes[APPOINTMENT] = [ok({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
+    routes[PAYMENT] = [ok({ ...paid, appointment_status: 'CANCELLED', refund: refund && { status: refund, reason_code: 'CAPTURE_ON_CANCELLED_BOOKING', amount: payment.amount } })];
+    view();
+    expect(await screen.findByText(text)).toBeTruthy();
+  });
+
+  it('asks for no payment on a free visit', async () => {
+    routes[APPOINTMENT] = [ok({ ...appointment, fee: { amount: 0, currency: 'PHP' } })];
+    view();
+    await screen.findByRole('heading', { level: 1, name: 'Appointment MCTEST2345' });
+    expect(screen.queryByRole('heading', { name: 'Payment' })).toBeNull();
+    expect(calls.some((c) => c.route === PAYMENT)).toBe(false);
+  });
+});

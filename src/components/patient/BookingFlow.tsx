@@ -186,7 +186,11 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           <dt>Patient</dt><dd>{booked.patient.first_name} {booked.patient.last_name}</dd>
           <dt>Fee</dt><dd>{formatFee(booked.fee)}</dd>
         </dl>
-        <p><Link href={`/account/appointments/${booked.id}`}>View this appointment</Link></p>
+        <p>
+          {booked.status === 'PENDING_PAYMENT'
+            ? <Link className="button" href={`/account/appointments/${booked.id}`}>Go to payment</Link>
+            : <Link href={`/account/appointments/${booked.id}`}>View this appointment</Link>}
+        </p>
       </section>
     );
   }
@@ -222,7 +226,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         </dl>
         {free ? null : (
           <p className="notice notice--warning" role="note">
-            {info.fee ? '' : 'If this service has a fee: '}Online payment is not available yet. If you reserve this time, it will be released at {formatWhen(hold.expires_at, slot.timezone)} and you will not have a visit. Contact the clinic to book a visit.
+            {info.fee ? '' : 'If this service has a fee: '}Reserving does not confirm your visit; payment does. Online payment is still being set up and may not work yet. An unpaid time is released and you will not have a visit.
           </p>
         )}
         <p className="muted small">HMO cannot be used for booking here yet.</p>
@@ -240,7 +244,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   return (
     <section className="detail-section wrap" aria-labelledby="times">
       <h2 id="times">Choose a time</h2>
-      <p className="muted small">In-person visits only; online consultations cannot be booked yet. Times are in Philippine time and can change until you hold one. Online payment is not available yet, so a service with a fee cannot be booked.</p>
+      <p className="muted small">In-person visits only; online consultations cannot be booked yet. Times are in Philippine time and can change until you hold one. A service with a fee is confirmed only after payment, and online payment may not work yet.</p>
       {message ? <Notice tone="error">{message}</Notice> : null}
       {message?.includes('My appointments') ? <p><Link href="/account/appointments">My appointments</Link></p> : null}
       {slots === 'loading' ? <p role="status" className="muted">Loading times…</p> : null}

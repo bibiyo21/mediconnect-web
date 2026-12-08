@@ -1,0 +1,236 @@
+'use client';
+
+/**
+ * Pay for a self-pay appointment (backend 6.2). Only the server says whether money arrived: opening or
+ * returning from the payment page proves nothing, so this panel polls. No card or wallet details are typed here.
+ */
+import Link from 'next/link';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button, Notice, SelectField } from '@/components/ui';
+import { ApiError, get, post, userMessage } from '@/lib/api';
+import { formatFee, formatWhen, inDoubt, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
+import { useSession } from '@/lib/session';
+
+type Method = Payment['method'];
+
+const METHODS: Record<Method, string> = { GCASH: 'GCash', MAYA: 'Maya', CARD_VISA: 'Visa card', CARD_MASTERCARD: 'Mastercard' };
+const OPEN: Payment['status'][] = ['INITIATED', 'PENDING', 'AUTHORIZED'];
+// The server asks the provider again at most every 10 seconds. After about 10 minutes the patient checks by hand.
+const POLL_MS = 12_000;
+const POLL_LIMIT = 50;
+
+const UNKNOWN = 'We do not know whether the payment was started. Press "Try again"; it will not charge you twice.';
+const UNAVAILABLE = 'Online payment is not available right now. Your appointment is not confirmed. Try again later, or contact the clinic.';
+
+/** Allow list: only https is followed. No wallet app scheme is known until a provider is chosen (D-05). */
+function safeLink(next: Payment['next_action']): string | null {
+  if (!next?.url || next.type === 'NONE') return null;
+  try {
+    return new URL(next.url).protocol === 'https:' ? next.url : null;
+  } catch {
+    return null;
+  }
+}
+
+const holdEnded = (iso: string | null) => iso !== null && Date.parse(iso) <= Date.now();
+
+function refundText({ status, amount }: NonNullable<Payment['refund']>): string {
+  const money = formatFee(amount);
+  if (status === 'SUCCEEDED') return `${money} was refunded.`;
+  if (status === 'FAILED' || status === 'REJECTED') return `A refund of ${money} did not go through. Contact the clinic.`;
+  return `A refund of ${money} is recorded but not completed yet.`;
+}
+
+function outcomeText(p: Payment, status: AppointmentDetail['status']): string {
+  if (OPEN.includes(p.status)) return `Your ${METHODS[p.method]} payment of ${formatFee(p.amount)} is not confirmed yet.`;
+  if (p.status === 'FAILED') return 'The payment did not go through. Your appointment is not confirmed.';
+  if (p.status === 'EXPIRED') return 'The payment expired before it was completed.';
+  if (p.status === 'CANCELLED') return 'The payment was cancelled.';
+  const received = `We received your ${METHODS[p.method]} payment of ${formatFee(p.amount)}.`;
+  if (p.refund) return `${received} ${refundText(p.refund)}`;
+  if (status === 'CONFIRMED') return `${received} Your appointment is confirmed.`;
+  if (status === 'CANCELLED') return `${received} The appointment is cancelled. Contact the clinic about a refund.`;
+  if (status === 'PENDING_PAYMENT' || status === 'EXPIRED') return `${received} The appointment is not confirmed. Contact the clinic.`;
+  return received;
+}
+
+export function PaymentPanel({ appointment: a, onChanged }: { appointment: AppointmentDetail; onChanged: () => Promise<void> }) {
+  const { refresh } = useSession();
+  const [payment, setPayment] = useState<Payment | 'loading' | 'none' | 'hidden' | 'error'>('loading');
+  const [method, setMethod] = useState<Method | ''>('');
+  const [methodError, setMethodError] = useState('');
+  const [message, setMessage] = useState<string | null>(null);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const [unknown, setUnknown] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [stopped, setStopped] = useState(false);
+  const key = useIdempotencyKey();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const turn = useRef(0);
+  const { id, status } = a;
+
+  const load = useCallback(async () => {
+    const mine = ++turn.current;
+    try {
+      const data = (await get('/appointments/{id}/payment', { params: { id } })) as Payment;
+      if (mine !== turn.current) return;
+      setCheckFailed(false);
+      setPayment(data);
+      // A fresh server state ends the earlier request: a kept key would replay its old answer (and old link).
+      key.settle();
+      if (OPEN.includes(data.status)) {
+        setUnknown(false);
+        setMessage((m) => (m === UNKNOWN ? null : m));
+      }
+      // The server moved the booking: show its new state.
+      if (data.appointment_status !== status) await onChanged();
+    } catch (error) {
+      if (mine !== turn.current) return;
+      if (error instanceof ApiError && error.status === 401) void refresh();
+      if (error instanceof ApiError && error.status === 404) setPayment('none');
+      else if (error instanceof ApiError && error.status === 403) setPayment('hidden');
+      else {
+        setCheckFailed(true);
+        // Keep what the server last told us.
+        setPayment((p) => (typeof p === 'object' || p === 'none' ? p : 'error'));
+      }
+    }
+  }, [id, status, onChanged, refresh, key]);
+
+  useEffect(() => {
+    // State is set after the request resolves.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load]);
+
+  const open = typeof payment === 'object' && OPEN.includes(payment.status);
+
+  useEffect(() => {
+    if (!open) return;
+    let polls = 0;
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      if (++polls >= POLL_LIMIT) {
+        clearInterval(timer);
+        setStopped(true);
+      }
+      void load();
+    }, POLL_MS);
+    const back = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener('visibilitychange', back);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', back);
+      setStopped(false);
+    };
+  }, [open, load]);
+
+  const start = async (chosen: Method) => {
+    setBusy(true);
+    setMessage(null);
+    setMethodError('');
+    try {
+      const data = (await post('/payments', { payable_type: 'APPOINTMENT', payable_id: id, method: chosen }, { idempotencyKey: key.keyFor(`${id}:${chosen}`) })) as Payment;
+      key.settle();
+      setUnknown(false);
+      turn.current++; // an older poll must not overwrite this answer
+      setPayment(data);
+      heading.current?.focus();
+      // Starting a payment can extend the reservation.
+      await onChanged();
+    } catch (error) {
+      key.settle(error);
+      if (error instanceof ApiError && error.status === 401) void refresh();
+      if (error instanceof ApiError && error.code === 'DEPENDENCY_UNAVAILABLE') {
+        setMessage(UNAVAILABLE);
+      } else if (error instanceof ApiError && error.code === 'INVALID_STATE_TRANSITION') {
+        setUnknown(false);
+        setMessage(
+          error.reasonCode === 'payment_in_progress' ? 'A payment with another method is already in progress. Finish it, or wait for it to expire.'
+            : error.reasonCode === 'hold_expired' ? 'The reserved time has ended, so it can no longer be paid for. Book again.'
+              : 'This appointment is no longer waiting for payment.',
+        );
+        await load();
+        await onChanged();
+      } else if (error instanceof ApiError && error.code === 'CONCURRENT_MODIFICATION') {
+        setMessage('The appointment was being changed at the same time. Please try again.');
+      } else if (inDoubt(error)) {
+        setUnknown(true);
+        setMessage(UNKNOWN);
+        await load();
+      } else {
+        setMessage(userMessage(error));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unpaid = a.status === 'PENDING_PAYMENT';
+  // Nothing to say: no payment was ever started and none can be started now.
+  if (payment === 'hidden' || (payment === 'none' && !unpaid && a.status !== 'EXPIRED')) return null;
+  if (!unpaid && a.status !== 'EXPIRED' && (payment === 'loading' || payment === 'error')) {
+    return payment === 'loading' ? null : (
+      <p className="muted small">We could not load the payment details. <button type="button" className="slot" onClick={() => void load()}>Try again</button></p>
+    );
+  }
+
+  const current = typeof payment === 'object' ? payment : null;
+  const link = current && unpaid ? safeLink(current.next_action) : null;
+  // The server gave a link we will not follow: asking again returns the same one.
+  const refused = !link && unpaid && !!current?.next_action?.url && current.next_action.type !== 'NONE';
+  const canStart = unpaid && !holdEnded(a.hold_expires_at) && (payment === 'none' || (current !== null && ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status)));
+  const bookAgain = (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at))) && (current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status));
+
+  return (
+    <section className="booking" aria-labelledby="payment-heading">
+      <h2 id="payment-heading" ref={heading} tabIndex={-1}>Payment</h2>
+      {message ? <Notice tone="error">{message}</Notice> : null}
+      {payment === 'loading' ? <p role="status" className="muted">Checking payment…</p> : null}
+      {payment === 'error' ? (
+        <>
+          <Notice tone="error">We could not check the payment. Do not pay again until you can see it here.</Notice>
+          <Button variant="secondary" onClick={() => { setPayment('loading'); void load(); }}>Try again</Button>
+        </>
+      ) : null}
+      {current ? <p role="status">{outcomeText(current, a.status)}</p> : null}
+      {current && open ? (
+        <>
+          {link ? (
+            <>
+              <p>Pay on the payment provider&apos;s page, then come back to this tab. Opening that page does not confirm anything.{stopped ? '' : " This page updates when we have the provider's answer."} Pay by {formatWhen(current.expires_at, a.timezone)}.</p>
+              <p><a className="button" href={link} target="_blank" rel="noopener noreferrer">Open the payment page (new tab)</a></p>
+            </>
+          ) : null}
+          {refused ? <p>We cannot open this payment link here. Contact the clinic.</p> : null}
+          {!unpaid ? <p>This appointment is no longer waiting for payment. Do not pay on the provider&apos;s page. If you already paid, contact the clinic.</p> : null}
+          {stopped ? <p role="status">We stopped checking automatically. Press &quot;Check payment status&quot;.</p> : null}
+          {checkFailed ? <p role="status" className="muted">We could not check the payment just now.</p> : null}
+          <div className="actions">
+            <Button variant="secondary" onClick={() => void load()}>Check payment status</Button>
+            {!link && !refused && unpaid ? <Button variant="secondary" loading={busy} onClick={() => void start(current.method)}>Get the payment link again</Button> : null}
+          </div>
+        </>
+      ) : null}
+      {canStart ? (
+        <form noValidate className="booking" onSubmit={(e) => {
+          e.preventDefault();
+          if (!method) return setMethodError('Choose how to pay.');
+          void start(method);
+        }}>
+          <p>To confirm this appointment, pay {formatFee(a.fee)}. You enter wallet or card details on the payment provider&apos;s page, not here.</p>
+          <SelectField label="Payment method" value={method} disabled={unknown || busy} error={methodError} onChange={(e) => { setMethod(e.target.value as Method); setMethodError(''); }}>
+            <option value="">Choose a method</option>
+            {Object.entries(METHODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </SelectField>
+          <div className="actions">
+            <Button type="submit" loading={busy}>{busy ? 'Starting…' : unknown ? 'Try again' : 'Continue to payment'}</Button>
+          </div>
+        </form>
+      ) : null}
+      {bookAgain ? <p>The reserved time has ended. <Link href={`/book/${a.doctor.id}`}>Book a new time</Link></p> : null}
+    </section>
+  );
+}

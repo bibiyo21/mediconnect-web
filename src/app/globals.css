@@ -70,9 +70,9 @@ main { max-width: var(--size-content-max); margin: 0 auto; padding: var(--space-
 .page-links a { min-height: var(--size-touch-target); display: inline-flex; align-items: center; }
 .detail-section { margin-top: var(--space-8); padding-top: var(--space-6); border-top: var(--size-hairline) solid var(--color-border); }
 .detail-section h2 { margin-top: 0; }
-.facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-6); margin: var(--space-4) 0; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-6); margin: var(--space-4) 0; }
 .facts dt { font-weight: var(--font-weight-label); }
-.facts dd { margin: 0; }
+.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .facts__row { display: contents; }
 .services, .plain-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .services li { display: flex; justify-content: space-between; gap: var(--space-3); }
@@ -115,4 +115,6 @@ button.button { border: var(--size-hairline) solid var(--color-primary); font: i
 .checkbox { display: flex; gap: var(--space-3); align-items: center; min-height: var(--size-touch-target); }
 .checkbox input { width: var(--space-6); height: var(--space-6); flex-shrink: 0; accent-color: var(--color-primary); }
 .account-bar { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; justify-content: space-between; margin-bottom: var(--space-6); }
+.account-bar nav { min-width: 0; max-width: 100%; }
+.account-bar .nav-links { flex-wrap: wrap; }
 .account-bar a[aria-current='page'] { text-decoration-thickness: var(--size-focus-ring-width); color: var(--color-text-primary); }

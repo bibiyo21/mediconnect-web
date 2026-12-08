@@ -68,7 +68,7 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
       case 'GET /appointments':
         return ok([appointment], 200, { next_cursor: null });
       case `GET /appointments/${APPOINTMENT}`:
-        return ok({ ...appointment, ...(options.confirmed || state.payment === 'PAID' ? { status: 'CONFIRMED', hold_expires_at: null } : {}), history: [], allowed_actions: state.cancelled ? [] : options.confirmed ? ['cancel', 'reschedule'] : ['cancel'] });
+        return ok({ ...appointment, ...(options.confirmed || state.payment === 'PAID' ? { status: 'CONFIRMED', hold_expires_at: null } : {}), history: [], allowed_actions: state.cancelled ? [] : options.confirmed ? ['cancel', 'reschedule'] : state.payment === 'PAID' ? ['cancel'] : ['pay', 'cancel'] });
       case `POST /appointments/${APPOINTMENT}/reschedule`: {
         const refusal = state.move.shift();
         if (refusal) state.moveRefused = true;

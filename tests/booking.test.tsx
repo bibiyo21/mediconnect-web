@@ -521,3 +521,29 @@ describe('moving an appointment', () => {
     expect(second).toEqual(first);
   });
 });
+
+describe('booking confirmation payment link', () => {
+  const reserve = async () => {
+    routes['POST /appointments'] = [ok(appointment, 201)];
+    flow();
+    await screen.findByRole('option', { name: 'Mia Testpatient' });
+    fireEvent.change(screen.getByLabelText('Who is the visit for?'), { target: { value: 'dep1' } });
+    await press('Hold this time');
+    await press('Reserve this time');
+    await screen.findByRole('heading', { name: 'Waiting for payment (not confirmed)' });
+  };
+
+  it('links to payment only when the appointment detail offers pay', async () => {
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok({ ...appointment, allowed_actions: ['pay', 'cancel'] })];
+    await reserve();
+    expect(await screen.findByRole('link', { name: 'Go to payment' })).toBeTruthy();
+  });
+
+  it('does not link to payment, and says it is unavailable, when pay is not offered', async () => {
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok({ ...appointment, allowed_actions: [] })];
+    await reserve();
+    expect(await screen.findByText(/Online payment is not available right now/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Go to payment' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'View this appointment' })).toBeTruthy();
+  });
+});

@@ -40,6 +40,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const [patientId, setPatientId] = useState('');
   const [hold, setHold] = useState<Hold | null>(null);
   const [booked, setBooked] = useState<Appointment | null>(null);
+  // Whether the server offers payment for the booking. Unknown until the detail answers; the link waits for a yes.
+  const [payable, setPayable] = useState<boolean | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // An unanswered booking: it must be settled before the time can be called released.
@@ -78,6 +80,19 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (signedIn) void loadDependents();
   }, [signedIn, loadDependents]);
+
+  // A new booking that waits for payment: ask the server whether it offers 'pay' before linking to it.
+  const bookedId = booked?.status === 'PENDING_PAYMENT' ? booked.id : null;
+  useEffect(() => {
+    if (!bookedId) return;
+    let live = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setPayable(null);
+    get('/appointments/{id}', { params: { id: bookedId } })
+      .then((detail) => { if (live) setPayable(detail.allowed_actions.includes('pay')); })
+      .catch(() => { if (live) setPayable(false); });
+    return () => { live = false; };
+  }, [bookedId]);
 
   // Move focus to the new step.
   useEffect(() => {
@@ -174,11 +189,12 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
 
   if (booked) {
     const confirmed = booked.status === 'CONFIRMED';
+    const unpaid = booked.status === 'PENDING_PAYMENT';
     return (
       <section className="detail-section wrap" aria-labelledby="result">
         <h2 id="result" ref={stepHeading} tabIndex={-1}>{confirmed ? 'Appointment confirmed' : STATUS_LABELS[booked.status]}</h2>
         {message ? <Notice>{message}</Notice> : null}
-        {booked.status === 'PENDING_PAYMENT' ? <p className="notice notice--warning" role="status">{unpaidMessage(booked.hold_expires_at, booked.timezone)}</p> : null}
+        {unpaid ? <p className="notice notice--warning" role="status">{unpaidMessage(booked.hold_expires_at, booked.timezone)}</p> : null}
         <dl className="facts">
           <dt>Reference</dt><dd>{booked.reference_code}</dd>
           <dt>Status</dt><dd>{STATUS_LABELS[booked.status]}</dd>
@@ -187,10 +203,11 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           <dt>Fee</dt><dd>{formatFee(booked.fee)}</dd>
         </dl>
         <p>
-          {booked.status === 'PENDING_PAYMENT'
+          {unpaid && payable === true
             ? <Link className="button" href={`/account/appointments/${booked.id}`}>Go to payment</Link>
             : <Link href={`/account/appointments/${booked.id}`}>View this appointment</Link>}
         </p>
+        {unpaid && payable === false ? <p role="status">Online payment is not available right now. Your appointment is not confirmed. Try again later, or contact the clinic.</p> : null}
       </section>
     );
   }

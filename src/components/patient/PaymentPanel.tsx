@@ -68,6 +68,8 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   const heading = useRef<HTMLHeadingElement>(null);
   const turn = useRef(0);
   const { id, status } = a;
+  // The server decides whether a payment can be started or continued now (backend: allowed_actions 'pay').
+  const canPay = a.allowed_actions.includes('pay');
 
   const load = useCallback(async () => {
     const mine = ++turn.current;
@@ -178,10 +180,12 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   }
 
   const current = typeof payment === 'object' ? payment : null;
-  const link = current && unpaid ? safeLink(current.next_action) : null;
+  const link = current && unpaid && canPay ? safeLink(current.next_action) : null;
   // The server gave a link we will not follow: asking again returns the same one.
-  const refused = !link && unpaid && !!current?.next_action?.url && current.next_action.type !== 'NONE';
-  const canStart = unpaid && !holdEnded(a.hold_expires_at) && (payment === 'none' || (current !== null && ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status)));
+  const refused = canPay && !link && unpaid && !!current?.next_action?.url && current.next_action.type !== 'NONE';
+  const canStart = canPay && unpaid && !holdEnded(a.hold_expires_at) && (payment === 'none' || (current !== null && ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status)));
+  // No payment is open and the server does not offer one: say so plainly, with no payment control.
+  const unavailable = unpaid && !canPay && !open && (payment === 'none' || current !== null) && !holdEnded(a.hold_expires_at);
   const bookAgain = (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at))) && (current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status));
 
   return (
@@ -196,6 +200,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
         </>
       ) : null}
       {current ? <p role="status">{outcomeText(current, a.status)}</p> : null}
+      {unavailable ? <p role="status">{UNAVAILABLE}</p> : null}
       {current && open ? (
         <>
           {link ? (
@@ -205,12 +210,13 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
             </>
           ) : null}
           {refused ? <p>We cannot open this payment link here. Contact the clinic.</p> : null}
+          {unpaid && !canPay ? <p>We cannot offer a payment page for this appointment right now. Contact the clinic.</p> : null}
           {!unpaid ? <p>This appointment is no longer waiting for payment. Do not pay on the provider&apos;s page. If you already paid, contact the clinic.</p> : null}
           {stopped ? <p role="status">We stopped checking automatically. Press &quot;Check payment status&quot;.</p> : null}
           {checkFailed ? <p role="status" className="muted">We could not check the payment just now.</p> : null}
           <div className="actions">
             <Button variant="secondary" onClick={() => void load()}>Check payment status</Button>
-            {!link && !refused && unpaid ? <Button variant="secondary" loading={busy} onClick={() => void start(current.method)}>Get the payment link again</Button> : null}
+            {!link && !refused && unpaid && canPay ? <Button variant="secondary" loading={busy} onClick={() => void start(current.method)}>Get the payment link again</Button> : null}
           </div>
         </>
       ) : null}

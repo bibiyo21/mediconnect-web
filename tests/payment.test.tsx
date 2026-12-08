@@ -5,7 +5,7 @@ import { SessionProvider } from '@/lib/session';
 
 const ID = '01a1ed01-0000-7000-8000-0000000000a1';
 const soon = new Date(Date.now() + 600_000).toISOString();
-const appointment = { id: ID, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: soon, ends_at: soon, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: soon, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], allowed_actions: ['cancel'], doctor_service_mode_id: 'm1' };
+const appointment = { id: ID, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: soon, ends_at: soon, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: soon, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], allowed_actions: ['pay', 'cancel'], doctor_service_mode_id: 'm1' };
 const URL_ = 'https://fake-gateway.invalid/checkout/fake_pay_1';
 const payment = { id: 'pay1', payable_type: 'APPOINTMENT', payable_id: ID, method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT', expires_at: soon, paid_at: null, next_action: { type: 'REDIRECT', url: URL_ } as { type: string; url: string } | null, refund: null as object | null };
 const paid = { ...payment, status: 'PAID', appointment_status: 'CONFIRMED', next_action: null };
@@ -240,5 +240,24 @@ describe('paying for an appointment', () => {
     await screen.findByRole('heading', { level: 1, name: 'Appointment MCTEST2345' });
     expect(screen.queryByRole('heading', { name: 'Payment' })).toBeNull();
     expect(calls.some((c) => c.route === PAYMENT)).toBe(false);
+  });
+
+  it('shows no pay form or link, and says so, when the server does not offer pay', async () => {
+    routes[APPOINTMENT] = [ok({ ...appointment, allowed_actions: ['cancel'] })];
+    view();
+    expect(await screen.findByText(/Online payment is not available right now/)).toBeTruthy();
+    expect(screen.queryByLabelText('Payment method')).toBeNull();
+    expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
+  });
+
+  it('keeps an open payment visible without pay, with no payment link or new attempt', async () => {
+    routes[APPOINTMENT] = [ok({ ...appointment, allowed_actions: ['cancel'] })];
+    routes[PAYMENT] = [ok(payment)];
+    view();
+    expect(await screen.findByText(/Your GCash payment/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Get the payment link again' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Check payment status' })).toBeTruthy();
+    expect(posts()).toHaveLength(0);
   });
 });

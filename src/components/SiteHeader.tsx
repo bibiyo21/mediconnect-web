@@ -12,6 +12,8 @@ export function SiteHeader() {
         <ul className="nav-links">
           <li><Link href="/search">Find a doctor</Link></li>
           <li><Link href="/clinics">Clinics</Link></li>
+          {/* A plain link: public pages never call the session endpoint. /account sends signed-out visitors to sign in. */}
+          <li><Link href="/account" prefetch={false}>My account</Link></li>
         </ul>
       </nav>
     </header>

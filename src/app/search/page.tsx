@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { BookingNotice } from '@/components/Directory';
 import { DoctorSearch } from '@/components/DoctorSearch';
+import { API_URL } from '@/lib/api';
 import { DirectoryUnavailable, listSpecialties } from '@/lib/directory';
 import { filtersFromParams, manilaToday, searchDoctors, type SearchPage } from '@/lib/search';
 
@@ -11,7 +12,6 @@ export const metadata: Metadata = {
 
 // The server reads the API at its internal address; the browser uses the public one.
 const SERVER_API = process.env.MEDICONNECT_API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000/api/v1';
-const PUBLIC_API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000/api/v1';
 
 type Search = Promise<Record<string, string | string[] | undefined>>;
 
@@ -35,7 +35,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Searc
       <h1>Find a doctor</h1>
       <p className="lead">Every doctor listed here had their PRC licence and documents checked by a MediConnect reviewer.</p>
       <BookingNotice />
-      <DoctorSearch apiUrl={PUBLIC_API} specialties={specialties.map((s) => ({ id: s.id, name: s.name }))} initialFilters={filters} initialPage={page} today={today} />
+      <DoctorSearch apiUrl={API_URL} specialties={specialties.map((s) => ({ id: s.id, name: s.name }))} initialFilters={filters} initialPage={page} today={today} />
     </>
   );
 }

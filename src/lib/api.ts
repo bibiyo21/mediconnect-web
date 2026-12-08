@@ -1,0 +1,79 @@
+/**
+ * The patient account's API calls, made from the browser. Cookie session + CSRF
+ * (docs/authentication.md, D-04): the session cookie is HttpOnly, so no token ever
+ * reaches page script or browser storage.
+ *
+ * Paths and request bodies are checked against the generated schema (type-only import, as
+ * lib/directory.ts does). Replace this transport with @mediconnect/api-client once the app
+ * depends on it; the CSRF steps below mirror that package.
+ */
+import type { components, paths } from '@mediconnect/api-types';
+
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000/api/v1').replace(/\/$/, '');
+
+export type Account = components['schemas']['AccountResource'];
+
+type PostPath = { [P in keyof paths]: paths[P] extends { post: object } ? P : never }[keyof paths];
+type PostBody<P extends PostPath> = paths[P] extends { post: { requestBody?: { content: { 'application/json': infer B } } } } ? B : never;
+
+/** The envelope's `data` for a successful POST, as the generated schema describes it. */
+export type PostData<P extends PostPath> = paths[P] extends { post: { responses: infer R } }
+  ? R[keyof R & (200 | 201 | 202)] extends { content: { 'application/json': { data: infer D } } }
+    ? D
+    : unknown
+  : never;
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly errors: Record<string, string[]> = {},
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+/** Returns the envelope's `data`; throws ApiError for any refusal. Network failures reject as they are. */
+async function send<T>(url: string, init: RequestInit): Promise<T> {
+  const response = await fetch(url, { ...init, credentials: 'include', cache: 'no-store' });
+  const body = (await response.json().catch(() => null)) as { data?: T; message?: string; errors?: Record<string, string[]> } | null;
+  if (!response.ok) throw new ApiError(response.status, body?.message ?? 'The request failed.', body?.errors);
+  return body?.data as T;
+}
+
+export function fetchAccount(): Promise<Account> {
+  return send<Account>(`${API_URL}/auth/me`, { headers: { Accept: 'application/json' } });
+}
+
+/** A state-changing call: fetches Sanctum's CSRF cookie first, then echoes it back in X-XSRF-TOKEN. */
+export async function post<P extends PostPath>(path: P, body?: PostBody<P>): Promise<PostData<P>> {
+  await send(new URL('/sanctum/csrf-cookie', API_URL).toString(), {});
+  const token = document.cookie.split('; ').find((c) => c.startsWith('XSRF-TOKEN='));
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (token) headers['X-XSRF-TOKEN'] = decodeURIComponent(token.slice('XSRF-TOKEN='.length));
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  return send<PostData<P>>(`${API_URL}${path}`, { method: 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body) });
+}
+
+/** A message that is safe to show: never server internals. */
+export function userMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status >= 500) return 'Something went wrong on our side. Please try again.';
+    if (error.status === 429) return 'Too many attempts. Please wait a few minutes and try again.';
+    if (error.status === 419) return 'Our security check did not pass, so your request was not accepted. Reload the page and try again. If it keeps happening, your browser may be blocking cookies, or the fault is on our side.';
+    return Object.values(error.errors)[0]?.[0] ?? error.message;
+  }
+  return 'We could not reach MediConnect. Check your connection and try again.';
+}
+
+/** The server's 422 messages, keyed by the form field that should show them. */
+export function serverFieldErrors(error: unknown, fields: Record<string, string>): Record<string, string> {
+  if (!(error instanceof ApiError)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, messages] of Object.entries(error.errors)) {
+    const field = fields[key];
+    if (field && messages[0]) out[field] = messages[0];
+  }
+  return out;
+}

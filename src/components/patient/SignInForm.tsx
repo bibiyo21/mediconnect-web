@@ -1,0 +1,144 @@
+'use client';
+
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/components/ui';
+import { ApiError, post, serverFieldErrors, userMessage, type PostData } from '@/lib/api';
+import { SIGNED_OUT, useSession } from '@/lib/session';
+import type { Errors } from '@/lib/validation';
+
+type LoginData = PostData<'/auth/login'> | PostData<'/auth/mfa/verify'>;
+
+const NO_SESSION = 'Your details were accepted, but this browser did not keep you signed in. Allow cookies and try again.';
+const MFA_SETUP = 'This account needs two-step verification set up first. That cannot be done on this website.';
+const STILL_SIGNED_IN = 'We could not finish signing you out of this browser, so the session can stay open until it expires.';
+
+/** Ends the server session; false when it may still be open. */
+async function endSession(): Promise<boolean> {
+  try {
+    await post('/auth/logout');
+    return true;
+  } catch (error) {
+    // 401: there is no session left to end.
+    return error instanceof ApiError && error.status === 401;
+  }
+}
+
+export function SignInForm() {
+  const router = useRouter();
+  const { status, notice, refresh } = useSession();
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [challengeId, setChallengeId] = useState<string | null>(null);
+  const [code, setCode] = useState('');
+  const [errors, setErrors] = useState<Errors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [leftOpen, setLeftOpen] = useState(false);
+  const form = useFocusFirstError(errors);
+
+  useEffect(() => {
+    if (status === 'signedIn') router.replace('/account');
+  }, [status, router]);
+
+  if (status === 'unavailable') return <PageState title="Sign in" message="We could not reach MediConnect. Check your connection and try again." onRetry={() => void refresh()} />;
+  if (status !== 'signedOut') return <PageState title="Sign in" message="Loading…" />;
+
+  const run = async (action: () => Promise<void>, fields: Record<string, string>) => {
+    setBusy(true);
+    setErrors({});
+    setFormError(null);
+    try {
+      await action();
+    } catch (error) {
+      const found = serverFieldErrors(error, fields);
+      setErrors(found);
+      if (Object.keys(found).length === 0) setFormError(userMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const finish = async (data: LoginData) => {
+    if ('mfa_required' in data) {
+      setPassword('');
+      setChallengeId(data.mfa_challenge_id);
+      return;
+    }
+    if (data.mfa.setup_required) {
+      // The server has opened a session limited to MFA setup, which this site cannot do: close it.
+      const closed = await endSession();
+      setPassword('');
+      setChallengeId(null);
+      setCode('');
+      setFormError(MFA_SETUP);
+      setLeftOpen(!closed);
+      return;
+    }
+    setLeftOpen(false);
+    const result = await refresh();
+    if (result === 'signedOut') setFormError(NO_SESSION);
+    if (result === 'unavailable') setFormError(userMessage(null));
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const missing: Errors = {};
+    if (!identifier.trim()) missing.identifier = 'Enter your email address or mobile number.';
+    if (!password) missing.password = 'Enter your password.';
+    if (Object.keys(missing).length > 0) return setErrors(missing);
+    void run(async () => {
+      await finish(await post('/auth/login', { identifier: identifier.trim(), password }));
+    }, { identifier: 'identifier', password: 'password' });
+  };
+
+  const retrySignOut = async () => {
+    setBusy(true);
+    setLeftOpen(!(await endSession()));
+    setBusy(false);
+  };
+
+  const verify = (event: FormEvent) => {
+    event.preventDefault();
+    // Authenticator apps show "123 456"; recovery codes have no spaces either.
+    const value = code.replace(/\s/g, '');
+    if (!value) return setErrors({ code: 'Enter the code.' });
+    void run(async () => {
+      // Six digits is an authenticator code; anything else is one of the saved recovery codes.
+      const body = { mfa_challenge_id: challengeId as string, ...(/^\d{6}$/.test(value) ? { code: value } : { recovery_code: value }) };
+      await finish(await post('/auth/mfa/verify', body));
+    }, { code: 'code', recovery_code: 'code' });
+  };
+
+  if (challengeId) {
+    return (
+      <form key="mfa" ref={form} className="form-card" onSubmit={verify} noValidate>
+        <h1>Two-step verification</h1>
+        <p>Enter the 6-digit code from your authenticator app, or one of your recovery codes.</p>
+        {formError ? <Notice tone="error">{formError}</Notice> : null}
+        <TextField label="Code" autoComplete="one-time-code" maxLength={20} autoFocus value={code} onChange={(e) => setCode(e.target.value)} error={errors.code} />
+        <Button type="submit" loading={busy}>{busy ? 'Checking…' : 'Verify'}</Button>
+        <Button type="button" variant="secondary" onClick={() => { setChallengeId(null); setCode(''); setErrors({}); setFormError(null); }}>Start again</Button>
+      </form>
+    );
+  }
+
+  return (
+    <form key="password" ref={form} className="form-card" method="post" onSubmit={submit} noValidate>
+      <h1>Sign in</h1>
+      {notice && !formError ? <Notice tone={notice === SIGNED_OUT ? 'success' : 'info'}>{notice}</Notice> : null}
+      {formError ? <Notice tone="error">{formError}</Notice> : null}
+      {leftOpen ? (
+        <>
+          <Notice tone="error">{STILL_SIGNED_IN}</Notice>
+          <Button type="button" variant="secondary" disabled={busy} onClick={() => void retrySignOut()}>Try signing out again</Button>
+        </>
+      ) : null}
+      <TextField label="Email or mobile number" autoComplete="username" autoCapitalize="none" spellCheck={false} value={identifier} onChange={(e) => setIdentifier(e.target.value)} error={errors.identifier} />
+      <TextField label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={errors.password} />
+      <Button type="submit" loading={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
+      <p>New to MediConnect? <Link href="/register">Create an account</Link></p>
+    </form>
+  );
+}

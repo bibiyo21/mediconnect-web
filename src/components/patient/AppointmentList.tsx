@@ -69,6 +69,7 @@ export function AppointmentList() {
           <li key={a.id} className="directory-card">
             <h2><Link href={`/account/appointments/${a.id}`}>{formatWhen(a.starts_at, a.timezone)}</Link></h2>
             <p><strong>{STATUS_LABELS[a.status]}</strong></p>
+            {a.has_open_reschedule_proposal ? <p className="notice notice--warning" role="note">The clinic or doctor proposed a new time. This appointment has not moved. Open it to answer.</p> : null}
             <p>{a.doctor.display_name} · {a.service.name}</p>
             <p className="muted">{a.location ? `${a.location.clinic_name}, ${a.location.name}` : 'Online'}</p>
             <p className="muted small">For {a.patient.first_name} {a.patient.last_name} · Reference {a.reference_code}</p>

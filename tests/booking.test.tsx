@@ -320,6 +320,16 @@ describe('list', () => {
     expect(await screen.findByText(/Reference MCBBB/)).toBeTruthy();
     expect(screen.getByText(/Reference MCAAA/)).toBeTruthy();
   });
+
+  it('marks only the appointments that have a proposed new time', async () => {
+    const item = (id: string, proposed: boolean) => ({ ...appointment, id, reference_code: id, has_open_reschedule_proposal: proposed });
+    routes['GET /appointments'] = [[200, { success: true, data: [item('MCAAA', true), item('MCBBB', false)], meta: { next_cursor: null }, message: null }]];
+    list();
+    const notes = await screen.findAllByRole('note');
+    expect(notes).toHaveLength(1);
+    expect(notes[0].textContent).toMatch(/proposed a new time.*has not moved/);
+    expect(notes[0].closest('li')?.textContent).toMatch(/Reference MCAAA/);
+  });
 });
 
 describe('moving an appointment', () => {

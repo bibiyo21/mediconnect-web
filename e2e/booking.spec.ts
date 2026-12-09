@@ -67,7 +67,7 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
       case `GET /appointments/${APPOINTMENT}/payment`:
         return state.payment ? ok(paymentOf(state.payment)) : fail(404, 'NOT_FOUND', 'Not found.');
       case 'GET /appointments':
-        return ok([appointment], 200, { next_cursor: null });
+        return ok([{ ...appointment, has_open_reschedule_proposal: Boolean(options.proposal) && state.answered === null }], 200, { next_cursor: null });
       case `POST /appointments/${APPOINTMENT}/reschedule-proposals/pr1/accept`:
         // The first answer is lost, so the retry must carry the same key.
         if (state.lostAccept) {
@@ -281,5 +281,12 @@ test('decline a proposed new time', async ({ page }) => {
   await checkPage(page);
   await page.getByRole('button', { name: 'Yes, decline it' }).click();
   await expect(page.getByText('You declined the new time. Your appointment has not changed.')).toBeVisible();
+  await checkPage(page);
+});
+
+test('the list marks an appointment with a proposed new time', async ({ page }) => {
+  await mockApi(page, { signedIn: true, proposal: true });
+  await page.goto('/account/appointments');
+  await expect(page.getByRole('note').filter({ hasText: 'proposed a new time' })).toBeVisible({ timeout: 15_000 });
   await checkPage(page);
 });

@@ -21,8 +21,8 @@ const base = {
   payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, doctor_service_mode_id: 'm1',
 };
 
-async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean; confirmed?: boolean; move?: [number, string, string, string?][]; payment?: boolean; proposal?: boolean } = {}) {
-  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [], moveRefused: false, payment: null as null | 'PENDING' | 'PAID', answered: null as null | 'accept' | 'decline', lostAccept: true };
+async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean; confirmed?: boolean; move?: [number, string, string, string?][]; payment?: boolean; proposal?: boolean; refundChanges?: boolean } = {}) {
+  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [], moveRefused: false, payment: null as null | 'PENDING' | 'PAID', answered: null as null | 'accept' | 'decline', lostAccept: true, refundChanged: false, cancels: [] as unknown[] };
   const holdExpires = () => new Date(Date.now() + 600_000).toISOString();
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
@@ -86,7 +86,10 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
             reschedule_proposal: open ? { id: 'pr1', proposed_by: 'CLINIC', starts_at: proposedAt, ends_at: proposedAt, expires_at: new Date(Date.now() + 3600_000).toISOString(), free_cancel_until_if_accepted: `${day}T00:00:00Z` } : null,
             allowed_actions: open ? ['cancel', 'accept_reschedule', 'decline_reschedule'] : ['cancel'] });
         }
-        return ok({ ...appointment, ...(options.confirmed || state.payment === 'PAID' ? { status: 'CONFIRMED', hold_expires_at: null } : {}), history: [], reschedule_proposal: null, allowed_actions: state.cancelled ? [] : options.confirmed ? ['cancel', 'reschedule'] : state.payment === 'PAID' ? ['cancel'] : ['pay', 'cancel'] });
+        return ok({ ...appointment, ...(options.confirmed || state.payment === 'PAID' ? { status: 'CONFIRMED', hold_expires_at: null } : {}), history: [], reschedule_proposal: null,
+          cancellation_preview: state.cancelled ? null : !options.refundChanges ? { refund_eligibility: null, refund_request_amount: null, free_cancel_until: null }
+            : state.refundChanged ? { refund_eligibility: 'NONE', refund_request_amount: null, free_cancel_until: null } : { refund_eligibility: 'FULL', refund_request_amount: base.fee, free_cancel_until: startsAt },
+          allowed_actions: state.cancelled ? [] : options.confirmed ? ['cancel', 'reschedule'] : state.payment === 'PAID' ? ['cancel'] : ['pay', 'cancel'] });
       case `POST /appointments/${APPOINTMENT}/reschedule`: {
         const refusal = state.move.shift();
         if (refusal) state.moveRefused = true;
@@ -95,6 +98,11 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
       case 'DELETE /availability/holds/r1':
         return ok({ reservation_id: 'r1', status: 'RELEASED' });
       case `POST /appointments/${APPOINTMENT}/cancel`:
+        state.cancels.push(request.postDataJSON());
+        if (options.refundChanges && !state.refundChanged) {
+          state.refundChanged = true;
+          return fail(409, 'INVALID_STATE_TRANSITION', 'The refund outcome has changed.', 'refund_changed');
+        }
         state.cancelled = true;
         return ok(appointment);
       default:
@@ -194,6 +202,23 @@ test('list, open and cancel an appointment', async ({ page }) => {
   await expect(page.getByText(/refund/i)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Cancel appointment' })).toHaveCount(0);
   await checkPage(page);
+});
+
+test('shows the refund outcome before cancelling and asks again when it changes', async ({ page }) => {
+  const api = await mockApi(page, { signedIn: true, confirmed: true, refundChanges: true });
+  await page.goto(`/account/appointments/${APPOINTMENT}`);
+  await page.getByRole('button', { name: 'Cancel appointment' }).click();
+  await expect(page.getByText('Cancelling will open a refund request for ₱650.00. Staff must approve it before any money is returned.')).toBeVisible();
+  await page.getByLabel('Reason').selectOption('OTHER');
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Yes, cancel it' }).click();
+  await expect(page.getByText('nothing was cancelled', { exact: false })).toBeVisible();
+  await expect(page.getByText('Cancelling will not open a refund request', { exact: false })).toBeVisible();
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Yes, cancel it' }).click();
+  await expect(page.getByText('The appointment was cancelled.')).toBeVisible();
+  expect(api.cancels).toEqual([{ reason: 'OTHER', expected_refund_eligibility: 'FULL' }, { reason: 'OTHER', expected_refund_eligibility: 'NONE' }]);
+  expect(api.keys[0]).not.toBe(api.keys[1]);
 });
 
 test('a signed-out visitor returns to the appointment after signing in', async ({ page }) => {

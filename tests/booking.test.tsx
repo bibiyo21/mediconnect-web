@@ -244,14 +244,19 @@ describe('cancel', () => {
     expect(screen.queryByRole('button', { name: 'Cancel appointment' })).toBeNull();
   });
 
-  const submit = async () => {
+  // Confirming waits until the appointment has been read again.
+  const open = async () => {
     await press('Cancel appointment');
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Yes, cancel it' }) as HTMLButtonElement).disabled).toBe(false));
+  };
+  const submit = async () => {
+    await open();
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'OTHER' } });
     await press('Yes, cancel it');
   };
 
   it('keeps the success message when the reload fails', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment), 'network'];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment), ok(appointment), 'network'];
     routes[`POST /appointments/${APPOINTMENT}/cancel`] = [ok(appointment)];
     view();
     await submit();
@@ -273,10 +278,10 @@ describe('cancel', () => {
   });
 
   it('never mentions a refund, when no money was taken', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment), ok({ ...appointment, status: 'CANCELLED', refund_eligibility: 'NONE', allowed_actions: [] })];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment), ok(appointment), ok({ ...appointment, status: 'CANCELLED', refund_eligibility: 'NONE', allowed_actions: [] })];
     routes[`POST /appointments/${APPOINTMENT}/cancel`] = [ok(appointment)];
     view();
-    await press('Cancel appointment');
+    await open();
     await press('Yes, cancel it');
     expect(await screen.findByText('Choose a reason.')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'OTHER' } });
@@ -287,12 +292,10 @@ describe('cancel', () => {
   });
 
   it('explains a closed cancellation window', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment), ok({ ...appointment, status: 'CHECKED_IN', allowed_actions: [] })];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment), ok(appointment), ok({ ...appointment, status: 'CHECKED_IN', allowed_actions: [] })];
     routes[`POST /appointments/${APPOINTMENT}/cancel`] = [refuse(409, 'INVALID_STATE_TRANSITION', 'No.', 'patient_cancel_closed')];
     view();
-    await press('Cancel appointment');
-    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'OTHER' } });
-    await press('Yes, cancel it');
+    await submit();
     expect(await screen.findByText(/can no longer be cancelled here/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Cancel appointment' })).toBeNull();
   });

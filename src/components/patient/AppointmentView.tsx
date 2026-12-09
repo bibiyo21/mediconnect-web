@@ -8,7 +8,7 @@ import { PaymentPanel } from '@/components/patient/PaymentPanel';
 import { RescheduleProposal } from '@/components/patient/RescheduleProposal';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
-import { formatFee, formatWhen, inDoubt, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
+import { cancellationOutcome, formatFee, formatWhen, inDoubt, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
 import { useSession } from '@/lib/session';
 
 type Reason = components['schemas']['CancellationReason'];
@@ -22,11 +22,18 @@ const REASONS: [Reason, string][] = [
 ];
 
 const CANCEL_CLOSED = 'This appointment can no longer be cancelled here, because it has started or you are checked in. Contact the clinic.';
+const CANCEL_GONE = 'This appointment changed and can no longer be cancelled. Its current status is shown below.';
 
 export function AppointmentView({ id }: { id: string }) {
   const { refresh } = useSession();
   const [data, setData] = useState<AppointmentDetail | 'loading' | 'missing' | { error: string }>('loading');
   const [asking, setAsking] = useState(false);
+  // The outcome on screen in the cancel confirmation. A copy, so a background reload cannot change it unnoticed.
+  const [shown, setShown] = useState<'reading' | 'failed' | { preview: CancellationPreview | null }>('reading');
+  const [changed, setChanged] = useState(false);
+  // Only the latest read of the outcome counts; closing the confirmation drops it.
+  const reading = useRef(0);
+  const askHeading = useRef<HTMLHeadingElement>(null);
   const [moving, setMoving] = useState(false);
   // The id of the offer whose confirmation is open; it counts only while that offer is still shown.
   const [answering, setAnswering] = useState<string | null>(null);
@@ -55,6 +62,33 @@ export function AppointmentView({ id }: { id: string }) {
     void load();
   }, [load]);
 
+  /** Reads the appointment again for the confirmation, so the outcome shown is today's. */
+  const readOutcome = async () => {
+    const mine = ++reading.current;
+    setShown('reading');
+    try {
+      const fresh = (await get('/appointments/{id}', { params: { id } })) as AppointmentDetail;
+      if (mine !== reading.current) return;
+      setData(fresh);
+      if (fresh.allowed_actions.includes('cancel')) return setShown({ preview: fresh.cancellation_preview ?? null });
+      setAsking(false);
+      setUnknown(false);
+      key.settle();
+      setMessage({ tone: 'error', text: CANCEL_GONE });
+      heading.current?.focus();
+    } catch (error) {
+      if (mine !== reading.current) return;
+      if (error instanceof ApiError && error.status === 401) void refresh();
+      setShown('failed');
+    }
+  };
+
+  const closeAsking = () => {
+    reading.current++;
+    setAsking(false);
+    setErrors({});
+  };
+
   if (data === 'loading') return <><h1>Appointment</h1><p role="status" className="muted">Loading the appointment…</p></>;
   if (data === 'missing') return <><h1>Appointment</h1><p className="empty">We could not find that appointment. <Link href="/account/appointments">My appointments</Link></p></>;
   if ('error' in data) {
@@ -70,12 +104,16 @@ export function AppointmentView({ id }: { id: string }) {
 
   const cancel = async (event: FormEvent) => {
     event.preventDefault();
+    if (typeof shown === 'string') return;
     if (!reason) return setErrors({ reason: 'Choose a reason.' });
     setErrors({});
     setMessage(null);
+    setChanged(false);
     setBusy(true);
+    // The server refuses (409 refund_changed) if the outcome is no longer the one shown. Null is a real value.
+    const body = shown.preview ? { reason, expected_refund_eligibility: shown.preview.refund_eligibility } : { reason };
     try {
-      await post('/appointments/{id}/cancel', { reason }, { params: { id }, idempotencyKey: key.keyFor(reason) });
+      await post('/appointments/{id}/cancel', body, { params: { id }, idempotencyKey: key.keyFor(JSON.stringify(body)) });
       key.settle();
       setUnknown(false);
       setAsking(false);
@@ -86,10 +124,15 @@ export function AppointmentView({ id }: { id: string }) {
     } catch (error) {
       key.settle(error);
       if (error instanceof ApiError && (error.code === 'INVALID_STATE_TRANSITION' || error.status === 422)) setUnknown(false);
-      if (error instanceof ApiError && error.code === 'INVALID_STATE_TRANSITION') {
+      if (error instanceof ApiError && error.reasonCode === 'refund_changed') {
+        // settle(error) above dropped the key: the old one would only replay this refusal.
+        setChanged(true);
+        askHeading.current?.focus();
+        await readOutcome();
+      } else if (error instanceof ApiError && error.code === 'INVALID_STATE_TRANSITION') {
         setAsking(false);
         await load();
-        setMessage({ tone: 'error', text: error.reasonCode === 'patient_cancel_closed' ? CANCEL_CLOSED : 'This appointment changed and can no longer be cancelled. Its current status is shown below.' });
+        setMessage({ tone: 'error', text: error.reasonCode === 'patient_cancel_closed' ? CANCEL_CLOSED : CANCEL_GONE });
         heading.current?.focus();
       } else if (error instanceof ApiError && error.code === 'CONCURRENT_MODIFICATION') {
         setMessage({ tone: 'error', text: 'The appointment was being changed at the same time. Please try again.' });
@@ -163,19 +206,28 @@ export function AppointmentView({ id }: { id: string }) {
       {a.allowed_actions.includes('cancel') && !moving && !confirming ? (
         asking ? (
           <form ref={form} className="booking" onSubmit={(e) => void cancel(e)} noValidate>
-            <h2>Cancel this appointment?</h2>
+            <h2 ref={askHeading} tabIndex={-1}>Cancel this appointment?</h2>
             <p>This cannot be undone.</p>
+            {changed ? <Notice tone="error">The refund outcome changed, so nothing was cancelled. Check it and confirm again.</Notice> : null}
+            {shown === 'reading' ? <p role="status" className="muted">Checking what cancelling would do…</p> : null}
+            {shown === 'failed' ? (
+              <>
+                <Notice tone="error">We could not check what cancelling would do, so nothing was cancelled.</Notice>
+                <p><Button type="button" variant="secondary" onClick={() => void readOutcome()}>Check again</Button></p>
+              </>
+            ) : null}
+            {typeof shown === 'object' && shown.preview ? <p className="notice notice--warning" role="status">{cancellationOutcome(shown.preview, a.fee)}</p> : null}
             <SelectField label="Reason" value={reason} autoFocus disabled={unknown} onChange={(e) => setReason(e.target.value as Reason)} error={errors.reason}>
               <option value="">Choose a reason</option>
               {REASONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </SelectField>
             <div className="actions">
-              <Button type="submit" loading={busy}>{busy ? 'Cancelling…' : 'Yes, cancel it'}</Button>
-              <Button type="button" variant="secondary" disabled={busy} onClick={() => { setAsking(false); setErrors({}); }}>Keep it</Button>
+              <Button type="submit" loading={busy} disabled={typeof shown === 'string'}>{busy ? 'Cancelling…' : 'Yes, cancel it'}</Button>
+              <Button type="button" variant="secondary" disabled={busy} onClick={closeAsking}>Keep it</Button>
             </div>
           </form>
         ) : (
-          <Button variant="secondary" onClick={() => { setAsking(true); setMessage(null); }}>Cancel appointment</Button>
+          <Button variant="secondary" onClick={() => { setAsking(true); setChanged(false); setMessage(null); void readOutcome(); }}>Cancel appointment</Button>
         )
       ) : null}
     </div>

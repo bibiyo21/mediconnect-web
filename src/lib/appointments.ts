@@ -63,6 +63,18 @@ export function freeCancelAfterAccept(until: string | null, timeZone?: string, n
     : `If you accept, you cannot cancel for free: free cancellation for the new time ended on ${at}.`;
 }
 
+export type CancellationPreview = NonNullable<AppointmentDetail['cancellation_preview']>;
+
+/** What cancelling would do about money. Worded only from `refund_request_amount`: a request staff decide, never money sent. */
+export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }): string {
+  if (preview.refund_request_amount) {
+    return `Cancelling will open a refund request for ${formatFee(preview.refund_request_amount)}. Staff must approve it before any money is returned.`;
+  }
+  if (fee.amount === 0) return 'This appointment has no fee.';
+  const ended = preview.refund_eligibility === 'NONE' ? 'The free cancellation period has ended. ' : '';
+  return `${ended}Cancelling will not open a refund request. If you have paid, contact the clinic.`;
+}
+
 /**
  * Whether a retry must reuse the Idempotency-Key: the outcome is unknown (network, 5xx), the server
  * released the key (busy), or it answered before looking at the key (401, 419, 429), which says nothing

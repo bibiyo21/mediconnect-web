@@ -109,7 +109,7 @@ export function del<P extends DeletePath>(path: P, options: CallOptions = {}): P
 export function userMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status >= 500) return 'Something went wrong on our side. Please try again.';
-    if (error.status === 429) return 'Too many attempts. Please wait a few minutes and try again.';
+    if (error.status === 429) return 'Too many attempts. Please try again later.';
     if (error.status === 419) return 'Our security check did not pass, so your request was not accepted. Reload the page and try again. If it keeps happening, your browser may be blocking cookies, or the fault is on our side.';
     return Object.values(error.errors)[0]?.[0] ?? error.message;
   }

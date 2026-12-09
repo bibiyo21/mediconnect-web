@@ -148,7 +148,7 @@ describe('password reset', () => {
     await act(async () => { render(<SessionProvider><ResetPasswordForm /></SessionProvider>); });
     type('Email or mobile number', '0917 000 0000');
     await click('Send code');
-    expect(screen.getByRole('alert').textContent).toBe('Too many attempts. Please wait a few minutes and try again.');
+    expect(screen.getByRole('alert').textContent).toBe('Too many attempts. Please try again later.');
     expect(screen.getByRole('heading', { name: 'Step 1 of 3: Your contact' })).toBeTruthy();
   });
 

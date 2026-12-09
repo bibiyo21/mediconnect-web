@@ -98,3 +98,7 @@ const LANGUAGES: Record<string, string> = { en: 'English', fil: 'Filipino', ceb:
 export const languageName = (code: string) => LANGUAGES[code] ?? code.toUpperCase();
 
 export const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+/** One statement of what can be booked, used by the home page and every directory page (CLAUDE.md §32.8). */
+export const BOOKING_STATUS =
+  "You can book in-person visits from a doctor's profile. A visit with a fee is confirmed only after you pay online, and online payment is still being set up and may not work yet. A time that is not paid for is released. HMO cannot be used for booking here yet.";

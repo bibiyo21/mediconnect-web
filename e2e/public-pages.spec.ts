@@ -42,7 +42,7 @@ test('search links a doctor to their profile, fees and clinic', async ({ page })
   await expect(page.getByRole('heading', { level: 1, name: 'Dr. Ana Reyes' })).toBeVisible();
   await expect(page.getByText('PRC licence checked by MediConnect')).toBeVisible();
   await expect(page.getByText('₱650.00')).toBeVisible();
-  await expect(page.getByText('a visit with a fee cannot be booked here', { exact: false })).toBeVisible();
+  await expect(page.getByText('A visit with a fee is confirmed only after you pay online', { exact: false })).toBeVisible();
   await page.getByRole('link', { name: 'Santos Family Clinic' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Santos Family Clinic' })).toBeVisible();
   await expect(page.getByText('08:00–12:00, 13:00–17:00')).toBeVisible();

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import type { Page } from '@/lib/directory';
+import { BOOKING_STATUS, type Page } from '@/lib/directory';
 
 /** Previous / next links that keep the current filters. */
 export function PageLinks({ meta, basePath, query }: { meta?: Page; basePath: string; query: Record<string, string | undefined> }) {
@@ -21,7 +21,7 @@ export function DirectoryUnavailableNotice() {
   return <p className="notice notice--error" role="alert">The directory is not reachable right now. Please try again in a moment.</p>;
 }
 
-/** Honest status: only a free visit can be booked; nothing with a fee can be paid or confirmed yet (CLAUDE.md §32.8). */
+/** Honest status: free visits are booked directly; a visit with a fee needs payment, which may not work yet (CLAUDE.md §32.8). */
 export function BookingNotice() {
-  return <p className="notice" role="note">You can book free in-person visits from a doctor&apos;s profile. Online payment is not available yet, so a visit with a fee cannot be booked here. Contact the clinic for those.</p>;
+  return <p className="notice" role="note">{BOOKING_STATUS}</p>;
 }

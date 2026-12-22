@@ -102,7 +102,7 @@ test('a completed HMO visit shows what the clinic recorded that the patient paid
     clinic_payment: { amount_collected: 52000, currency: 'PHP', recorded_at: '2026-12-22T03:00:00Z' },
   } } }));
   await page.goto(`/account/appointments/${APPOINTMENT}`);
-  await expect(page.getByText('The clinic recorded that you paid ₱520.00 on Tue, Dec 22, 2026.', { exact: false })).toBeVisible();
+  await expect(page.getByText('The clinic recorded on Tue, Dec 22, 2026 that you paid ₱520.00.', { exact: false })).toBeVisible();
   await expect(page.getByText('This is not an official receipt.', { exact: false })).toBeVisible();
   await check(page);
 });

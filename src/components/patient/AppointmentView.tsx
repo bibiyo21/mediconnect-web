@@ -246,7 +246,7 @@ function ClinicPaymentLine({ payment, timezone }: { payment: NonNullable<Appoint
     <p className="notice" role="note">
       {payment.amount_collected === 0
         ? `The clinic recorded on ${on} that it collected no payment from you for this visit.`
-        : `The clinic recorded that you paid ${formatFee({ amount: payment.amount_collected, currency: payment.currency })} on ${on}.`}{' '}
+        : `The clinic recorded on ${on} that you paid ${formatFee({ amount: payment.amount_collected, currency: payment.currency })}.`}{' '}
       Not right? Contact the clinic or support. This is not an official receipt.
     </p>
   );

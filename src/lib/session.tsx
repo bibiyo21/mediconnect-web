@@ -47,12 +47,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     cancelCheck();
     const turn = latest.current;
     const controller = (inFlight.current = new AbortController());
+    // A timer, not AbortSignal.any: Safari before 17.4 lacks it.
+    const limit = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     const check = (async (): Promise<SessionStatus> => {
       let next: { status: SessionStatus; account: Account | null };
       try {
-        next = { status: 'signedIn', account: await fetchAccount(AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])) };
+        next = { status: 'signedIn', account: await fetchAccount(controller.signal) };
       } catch (error) {
         next = { status: error instanceof ApiError && error.status === 401 ? 'signedOut' : 'unavailable', account: null };
+      } finally {
+        clearTimeout(limit);
       }
       // Replaced: whoever awaits this one gets the newer check's answer.
       if (turn !== latest.current) return newest.current ?? next.status;

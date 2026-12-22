@@ -148,7 +148,7 @@ describe('coverage on the appointment', () => {
     const paid = (amount_collected: number) => ok({ ...appointment, status: 'COMPLETED', allowed_actions: [], coverage: { ...coverage, status: 'REJECTED', self_pay_consented: true }, clinic_payment: { amount_collected, currency: 'PHP', recorded_at: '2026-12-22T03:00:00Z' } });
     routes['GET /appointments/a1'] = paid(52000);
     inSession(<AppointmentView id="a1" />);
-    await screen.findByText('The clinic recorded that you paid ₱520.00 on Tue, Dec 22, 2026. Not right? Contact the clinic or support. This is not an official receipt.');
+    await screen.findByText('The clinic recorded on Tue, Dec 22, 2026 that you paid ₱520.00. Not right? Contact the clinic or support. This is not an official receipt.');
     cleanup();
     routes['GET /appointments/a1'] = paid(0);
     inSession(<AppointmentView id="a1" />);

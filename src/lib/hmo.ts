@@ -14,9 +14,9 @@ export const COVERAGE_BEFORE_BOOKING =
 
 const MOVE_REOPENS = 'Moving asks the clinic to check your HMO coverage again. A new time is refused if your card or the doctor’s HMO acceptance does not apply on that date.';
 
-/** A move reopens the check, and the server clears an earlier agreement to pay. */
+/** After an agreement to pay, a move skips the HMO checks and keeps the agreement. Otherwise it reopens the check. */
 export const moveNote = (selfPayConsented: boolean) =>
-  selfPayConsented ? `${MOVE_REOPENS} Your agreement to pay the fee yourself is cleared and you may be asked again.` : MOVE_REOPENS;
+  selfPayConsented ? 'Your agreement to pay the fee yourself stays in place. The clinic is not asked about your HMO again.' : MOVE_REOPENS;
 
 export const COVERAGE_TEXT: Record<Coverage['status'], { label: string; text: string }> = {
   NOT_CHECKED: { label: 'Not checked yet', text: 'The clinic has not checked your coverage. Your visit is still booked.' },
@@ -47,7 +47,11 @@ export function nextSteps(coverage: Coverage, canPay: boolean, canCancel: boolea
 
 /** Why a saved card cannot be chosen for a visit on `date` (YYYY-MM-DD); null when it may be. The server checks again. */
 export function cardBlocked(card: Membership, date: string): string | null {
-  if (!card.hmo) return card.submission?.pending_review === false ? 'its HMO is not on our list' : 'its HMO is not on our list yet';
+  if (!card.hmo) {
+    if (card.submission?.status === 'REJECTED') return 'its HMO is not on our list';
+    // Decided, yet still under the submission: the same card is already saved under the listed HMO.
+    return card.submission?.pending_review === false ? 'it is already saved under the listed HMO' : 'its HMO is not on our list yet';
+  }
   if (!card.hmo.listed) return 'its HMO is not listed at the moment';
   if (card.valid_from && card.valid_from > date) return 'it is not valid yet on that date';
   if (card.valid_until && card.valid_until < date) return 'it has expired by that date';

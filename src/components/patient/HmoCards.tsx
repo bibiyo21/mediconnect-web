@@ -119,7 +119,9 @@ export function HmoCards() {
             <p>{c.member_name} <span className="muted">(for {whose(c.patient_profile_id)})</span></p>
             {c.valid_until ? <p className="muted small">{c.expired ? 'Expired on' : 'Valid until'} {c.valid_until}</p> : null}
             {c.submission?.pending_review ? <p className="notice notice--warning" role="note">This HMO is being reviewed. It is not a listed or accredited HMO, so the card cannot be used to book.</p> : null}
-            {!c.hmo && c.submission && !c.submission.pending_review ? <p className="notice notice--warning" role="note">This HMO name is not on our list, so the card cannot be used to book.</p> : null}
+            {!c.hmo && c.submission && !c.submission.pending_review ? (
+              <p className="notice notice--warning" role="note">{c.submission.status === 'REJECTED' ? 'This HMO name is not on our list, so the card cannot be used to book.' : 'This card is already saved under the listed HMO. Use that one to book.'}</p>
+            ) : null}
             {removing === c.id ? (
               <div role="group" aria-labelledby={`remove-${c.id}`}>
                 <p id={`remove-${c.id}`}>Remove this card<span className="sr-only">, {cardLabel(c)}</span>? Past bookings keep their record of it. If an upcoming visit uses this card, the clinic cannot confirm its coverage and you cannot move that visit.</p>
@@ -148,7 +150,8 @@ type Submitted = { id: string; name: string };
 type Candidate = { hmo_id: string; name: string };
 
 /** "My HMO is not listed" (CLAUDE.md §13.5): sends the name for review. Nothing sent here is ever shown as accredited. */
-function UnlistedHmo({ submitted, onFail, onListed, onSubmitted }: {
+function UnlistedHmo({ chosenId, submitted, onFail, onListed, onSubmitted }: {
+  chosenId: string;
   submitted: Submitted | null;
   onFail: (error: unknown) => string;
   onListed: (id: string, name: string) => void;
@@ -157,30 +160,41 @@ function UnlistedHmo({ submitted, onFail, onListed, onSubmitted }: {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [note, setNote] = useState('');
+  // The HMO we chose for the patient; the note goes once they pick another.
+  const [matched, setMatched] = useState<{ id: string; name: string } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const key = useIdempotencyKey();
 
-  const send = async () => {
+  const choose = (id: string, hmoName: string) => {
+    setOpen(false);
+    setCandidates([]);
+    setMatched({ id, name: hmoName });
+    onListed(id, hmoName);
+  };
+
+  // The name is matched first, and sent for review only when nothing listed fits or the patient says none does (§13.5).
+  const send = async (noneOfThese = false) => {
     if (busy) return;
     const input = name.trim();
     if (input.length < 2) return setError('Enter the HMO name.');
     setBusy(true);
     setError('');
-    setNote('');
+    setMatched(null);
     try {
+      if (!noneOfThese) {
+        const match = await post('/hmos/match', { input }) as unknown as { outcome: 'EXACT' | 'CANDIDATES' | 'NO_MATCH'; candidates: Candidate[] };
+        if (match.outcome === 'EXACT') return choose(match.candidates[0].hmo_id, match.candidates[0].name);
+        if (match.outcome === 'CANDIDATES') return setCandidates(match.candidates);
+      }
       const data = await post('/hmos/submissions', { input }, { idempotencyKey: key.keyFor(input) });
       key.settle();
       // The generated schema describes only one of the two outcomes, so the shape is read by hand.
-      const out = data as unknown as { outcome: 'MATCHED' | 'SUBMITTED'; hmo: { id: string; name: string } | null; submission: Submitted | null; candidates: Candidate[] };
-      setOpen(false);
-      if (out.outcome === 'MATCHED' && out.hmo) {
+      const out = data as unknown as { outcome: 'MATCHED' | 'SUBMITTED'; hmo: { id: string; name: string } | null; submission: Submitted | null };
+      if (out.outcome === 'MATCHED' && out.hmo) return choose(out.hmo.id, out.hmo.name);
+      if (out.submission) {
+        setOpen(false);
         setCandidates([]);
-        setNote(`${out.hmo.name} is on our list, so we chose it for you.`);
-        onListed(out.hmo.id, out.hmo.name);
-      } else if (out.submission) {
-        setCandidates(out.candidates);
         onSubmitted({ id: out.submission.id, name: input });
       }
     } catch (failure) {
@@ -193,20 +207,8 @@ function UnlistedHmo({ submitted, onFail, onListed, onSubmitted }: {
 
   return (
     <>
-      {note ? <p role="status">{note}</p> : null}
-      {submitted ? (
-        <>
-          <p className="notice notice--warning" role="status">We sent “{submitted.name}” for review. It is not a listed or accredited HMO. You can save your card, but you cannot book with it while it is being reviewed.</p>
-          {candidates.length > 0 ? (
-            <div role="group" aria-label="Listed HMOs with a similar name">
-              <p className="small">Did you mean one of these listed HMOs?</p>
-              <div className="actions">
-                {candidates.map((c) => <Button key={c.hmo_id} type="button" variant="secondary" onClick={() => { setCandidates([]); onListed(c.hmo_id, c.name); }}>Use {c.name}</Button>)}
-              </div>
-            </div>
-          ) : null}
-        </>
-      ) : null}
+      {matched && matched.id === chosenId ? <p role="status">{matched.name} is on our list, so we chose it for you.</p> : null}
+      {submitted ? <p className="notice notice--warning" role="status">We sent “{submitted.name}” for review. It is not a listed or accredited HMO. You can save your card, but you cannot book with it while it is being reviewed.</p> : null}
       {open ? (
         <>
           <TextField
@@ -216,10 +218,21 @@ function UnlistedHmo({ submitted, onFail, onListed, onSubmitted }: {
             autoComplete="off"
             autoFocus
             error={error}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => { setName(e.target.value); setCandidates([]); }}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void send(); } }}
           />
-          <p><Button type="button" variant="secondary" loading={busy} onClick={() => void send()}>{busy ? 'Sending…' : 'Send for review'}</Button></p>
+          <p className="muted small">Enter the name only. Do not include your card number.</p>
+          {candidates.length > 0 ? (
+            <div role="group" aria-label="Listed HMOs with a similar name">
+              <p className="small" role="status">Did you mean one of these listed HMOs?</p>
+              <div className="actions">
+                {candidates.map((c) => <Button key={c.hmo_id} type="button" variant="secondary" disabled={busy} onClick={() => choose(c.hmo_id, c.name)}>Use {c.name}</Button>)}
+                <Button type="button" variant="secondary" loading={busy} onClick={() => void send(true)}>None of these, send for review</Button>
+              </div>
+            </div>
+          ) : (
+            <p><Button type="button" variant="secondary" loading={busy} onClick={() => void send()}>{busy ? 'Sending…' : 'Send for review'}</Button></p>
+          )}
         </>
       ) : (
         <p><Button type="button" variant="secondary" onClick={() => setOpen(true)}>My HMO is not listed</Button></p>
@@ -341,6 +354,7 @@ function CardForm({ card, selfId, dependents, cards, onFail, onDone, onClose }: 
           </SelectField>
           <HmoPicker apiUrl={API_URL} value={hmoId} valueName={hmoName} emptyLabel="Choose an HMO" error={errors.hmo} onChange={(id) => chooseHmo(id)} />
           <UnlistedHmo
+            chosenId={hmoId}
             submitted={submitted}
             onFail={onFail}
             onListed={chooseHmo}

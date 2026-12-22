@@ -44,6 +44,7 @@ describe('home page features', () => {
     const phase = (title: string) => screen.getByRole('heading', { name: title }).closest('li')?.querySelector('.feature__phase')?.textContent;
     expect(phase('Search by HMO and time')).toBe('Available now');
     expect(phase('Use your HMO')).toBe('Available now');
+    expect(phase('Book an appointment')).toBe('Available now');
     expect(phase('Join a clinic queue')).toBe('Planned');
     expect(phase('Consult online')).toBe('Planned');
     cleanup();

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppointmentView } from '@/components/patient/AppointmentView';
 import { BookingFlow } from '@/components/patient/BookingFlow';
 import { HmoCards } from '@/components/patient/HmoCards';
-import { COVERAGE_TEXT, offersSelfPay, type Coverage } from '@/lib/hmo';
+import { cardBlocked, COVERAGE_TEXT, moveNote, offersSelfPay, type Coverage } from '@/lib/hmo';
 import { afterSignIn } from '@/lib/next';
 import { apiQuery, emptyFilters, filtersFromParams, pageUrl } from '@/lib/search';
 import { SessionProvider } from '@/lib/session';
@@ -66,6 +66,19 @@ describe('HMO helpers', () => {
     expect(offersSelfPay({ ...coverage, status: 'REJECTED' }, 'IN_PROGRESS', 70000)).toBe(true);
     expect(offersSelfPay({ ...coverage, status: 'REJECTED' }, 'INTERRUPTED', 70000)).toBe(true);
     expect(offersSelfPay({ ...coverage, status: 'REJECTED' }, 'CONFIRMED', 0)).toBe(false);
+  });
+
+  it('says a move keeps an agreement to pay, and reopens the check without one (gate M-2)', () => {
+    expect(moveNote(true)).toBe('Your agreement to pay the fee yourself stays in place. The clinic is not asked about your HMO again.');
+    expect(moveNote(false)).toContain('check your HMO coverage again');
+    expect(moveNote(false)).not.toContain('agreement');
+  });
+
+  it('calls only a rejected name "not on our list" (gate m-11)', () => {
+    const unlisted = (status: string, pending_review: boolean) => cardBlocked({ ...card, hmo: null, submission: { id: 's', submitted_name: 'New Care', status, pending_review } } as unknown as Parameters<typeof cardBlocked>[0], '2027-01-01');
+    expect(unlisted('PENDING_REVIEW', true)).toBe('its HMO is not on our list yet');
+    expect(unlisted('REJECTED', false)).toBe('its HMO is not on our list');
+    expect(unlisted('RESOLVED_TO_EXISTING', false)).toBe('it is already saved under the listed HMO');
   });
 
   it('never words an unanswered or failed check as confirmed', () => {
@@ -220,6 +233,7 @@ describe('HMO cards', () => {
 describe('HMO cards: unlisted HMO and principal member', () => {
   const create = 'POST /patients/me/hmo-memberships';
   const submit = 'POST /hmos/submissions';
+  const match = 'POST /hmos/match';
   const fill = () => {
     fireEvent.change(screen.getByLabelText('Card number'), { target: { value: 'AB12-4321' } });
     fireEvent.change(screen.getByLabelText('Name on the card'), { target: { value: 'Juan Testpatient' } });
@@ -233,6 +247,7 @@ describe('HMO cards: unlisted HMO and principal member', () => {
 
   it('sends an unlisted name for review and saves the card against it, never as accredited', async () => {
     const submission = { id: 'sub1', name: 'New Care', status: 'PENDING_REVIEW', resolved_hmo: null, created_at: soon };
+    routes[match] = ok({ outcome: 'NO_MATCH', candidates: [] });
     routes[submit] = ok({ outcome: 'SUBMITTED', created: true, hmo: null, submission, candidates: [] }, 201);
     routes[create] = ok(card, 201);
     inSession(<HmoCards />);
@@ -248,7 +263,7 @@ describe('HMO cards: unlisted HMO and principal member', () => {
 
   it('chooses the listed HMO when the server matches the name', async () => {
     routes['GET /search/hmos'] = ok([]);
-    routes[submit] = ok({ outcome: 'MATCHED', created: false, hmo: { id: HMO, name: 'Test HMO' }, submission: null, candidates: [] });
+    routes[match] = ok({ outcome: 'EXACT', candidates: [{ hmo_id: HMO, name: 'Test HMO' }] });
     routes[create] = ok(card, 201);
     inSession(<HmoCards />);
     await sendName('Test HMO');
@@ -258,6 +273,26 @@ describe('HMO cards: unlisted HMO and principal member', () => {
     await press('Save card');
     await screen.findByText('The card was saved.');
     expect(sent(create)[0].body).toMatchObject({ hmo_id: HMO });
+    expect(sent(submit)).toHaveLength(0);
+  });
+
+  it('asks about a similar listed name before sending anything (gate m-10, n-2)', async () => {
+    routes[match] = ok({ outcome: 'CANDIDATES', candidates: [{ hmo_id: HMO, name: 'Test HMO' }] });
+    routes[submit] = ok({ outcome: 'SUBMITTED', created: true, hmo: null, submission: { id: 'sub1' }, candidates: [] }, 201);
+    inSession(<HmoCards />);
+    await sendName('Tset HMO');
+    await screen.findByText('Did you mean one of these listed HMOs?');
+    expect(sent(submit)).toHaveLength(0);
+    await press('Use Test HMO');
+    await screen.findByText('Test HMO is on our list, so we chose it for you.');
+    expect(sent(submit)).toHaveLength(0);
+    fireEvent.change(screen.getByRole('combobox', { name: 'HMO' }), { target: { value: '' } });
+    expect(screen.queryByText(/so we chose it for you/)).toBeNull();
+    await press('My HMO is not listed');
+    await press('Send for review');
+    await press('None of these, send for review');
+    await screen.findByText(/for review. It is not a listed or accredited HMO./);
+    expect(sent(submit)).toHaveLength(1);
   });
 
   it('shows a pending or rejected name as unusable', async () => {

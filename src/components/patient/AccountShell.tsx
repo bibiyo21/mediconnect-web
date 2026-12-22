@@ -11,6 +11,7 @@ import { SIGNED_OUT, useSession } from '@/lib/session';
 const SECTIONS = [
   { href: '/account', label: 'Profile' },
   { href: '/account/appointments', label: 'My appointments' },
+  { href: '/account/hmo-cards', label: 'HMO cards' },
 ];
 
 /** Signed-in shell. The redirect is a convenience: the API authorizes every request itself. */

@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
 import { formatWhen, freeCancelAfterAccept, inDoubt, keepsKey, useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
+import { MOVE_REOPENS } from '@/lib/hmo';
 import { useSession } from '@/lib/session';
 
 type Answer = 'accept' | 'decline';
@@ -177,6 +178,7 @@ export function RescheduleProposal({ appointment: a, onRead, onAnswering, onDone
       ) : (
         <>
           <p>{rule}</p>
+          {a.payer_type === 'HMO' ? <p className="muted small">{MOVE_REOPENS}</p> : null}
           <p className="muted small">Your appointment does not move unless you accept. If you do not answer in time, it stays as it is.</p>
         </>
       )}

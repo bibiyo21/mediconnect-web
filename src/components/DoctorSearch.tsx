@@ -34,6 +34,7 @@ import {
   type Sort,
   type TimeOfDay,
 } from '@/lib/search';
+import { HmoPicker } from '@/components/HmoPicker';
 import { useDebouncedValue } from '@/lib/useDebouncedValue';
 
 type Specialty = { id: string; name: string };
@@ -81,6 +82,8 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
   const dateInvalid = dateInput !== '' && validDate(dateInput, today) === '';
   const [time, setTime] = useState<TimeOfDay>(start.time);
   const [sort, setSort] = useState<Sort>(start.sort);
+  const [hmo, setHmo] = useState(start.hmo);
+  const [hmoName, setHmoName] = useState('');
   const [coords, setCoords] = useState<Coords | null>(null);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
@@ -101,8 +104,8 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
   const effective = submitted ?? { q, city };
 
   const filters = useMemo<SearchFilters>(
-    () => ({ q: effective.q, city: effective.city, mode, specialty, subspecialty: specialty && sub ? sub.id : '', date, time, sort }),
-    [effective.q, effective.city, mode, specialty, sub, date, time, sort],
+    () => ({ q: effective.q, city: effective.city, mode, specialty, subspecialty: specialty && sub ? sub.id : '', date, time, sort, hmo }),
+    [effective.q, effective.city, mode, specialty, sub, date, time, sort, hmo],
   );
 
   // Each result remembers the request it answers; status is derived, never set in an effect.
@@ -358,6 +361,7 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
               <option value="next_available">Soonest open time</option>
             </select>
           </label>
+          <HmoPicker apiUrl={apiUrl} name="hmo" value={hmo} emptyLabel="Any HMO" onChange={(id, label) => { setHmo(id); setHmoName(label); }} />
           {specialty && sub ? <input type="hidden" name="subspecialty" value={sub.id} /> : null}
           <button className="button" type="submit">Search</button>
         </div>
@@ -367,6 +371,13 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
         <p className="search-chip">
           <span>Subspecialty: {sub.name}</span>
           <button type="button" className="button button--secondary" onClick={() => setSub(null)}>Remove subspecialty</button>
+        </p>
+      ) : null}
+
+      {hmo ? (
+        <p className="search-chip">
+          <span>Doctors listed as accepting {hmoName || 'the chosen HMO'}. This is not a promise of coverage.</span>
+          <button type="button" className="button button--secondary" onClick={() => { setHmo(''); setHmoName(''); }}>Remove HMO filter</button>
         </p>
       ) : null}
 

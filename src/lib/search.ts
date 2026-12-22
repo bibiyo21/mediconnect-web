@@ -7,6 +7,7 @@ import type { components, paths } from '@mediconnect/api-types';
  */
 export type DoctorResult = components['schemas']['DoctorSearchResultResource'];
 export type SpecialtySuggestion = components['schemas']['SpecialtySuggestionResource'];
+export type HmoSuggestion = components['schemas']['HmoSuggestionResource'];
 type DoctorQuery = NonNullable<paths['/search/doctors']['get']['parameters']['query']>;
 
 export type Mode = '' | 'IN_PERSON' | 'ONLINE';
@@ -26,6 +27,8 @@ export interface SearchFilters {
   date: string;
   time: TimeOfDay;
   sort: Sort;
+  /** Id of an HMO; only doctors with a checked acceptance of it. '' for any. */
+  hmo: string;
 }
 
 export interface SearchPage {
@@ -40,7 +43,9 @@ export interface SearchPage {
 /** Radius for "near me" (D-43). */
 export const NEAR_ME_RADIUS_KM = 25;
 
-export const emptyFilters: SearchFilters = { q: '', city: '', mode: '', specialty: '', subspecialty: '', date: '', time: '', sort: '' };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const emptyFilters: SearchFilters = { q: '', city: '', mode: '', specialty: '', subspecialty: '', date: '', time: '', sort: '', hmo: '' };
 
 /** The time-of-day choices and the window each sends (an open time starting at or after `from`, before `to`). */
 export const TIMES_OF_DAY: { value: Exclude<TimeOfDay, ''>; label: string; short: string; from: string; to: string }[] = [
@@ -92,6 +97,7 @@ export function filtersFromParams(params: Record<string, string | string[] | und
     date: validDate(one(params.date), today),
     time: isTime(time) ? time : '',
     sort: one(params.sort) === 'next_available' ? 'next_available' : '',
+    hmo: UUID.test(one(params.hmo)) ? one(params.hmo) : '',
   };
 }
 
@@ -115,6 +121,7 @@ export function apiQuery(filters: SearchFilters, options: { cursor?: string; coo
   const query: DoctorQuery = {};
   if (filters.q) query.q = filters.q.slice(0, 100);
   if (filters.city.length >= 2) query.city = filters.city;
+  if (filters.hmo) query.hmo_id = filters.hmo;
   if (filters.mode) query.consultation_type = filters.mode;
   if (filters.specialty) query.specialty = filters.specialty;
   if (filters.specialty && filters.subspecialty) query.subspecialty = filters.subspecialty;
@@ -194,6 +201,12 @@ export const dateRangeError = (today: string) => `Choose a date from today to ${
 export async function suggestSpecialties(base: string, q: string, signal?: AbortSignal): Promise<SpecialtySuggestion[]> {
   const body = await getJson(url(base, '/search/specialties', { q: q.trim(), limit: 6 }), { signal });
   return (body.data as SpecialtySuggestion[]) ?? [];
+}
+
+/** Verified organizations only, matched on names and aliases. An empty `q` lists them by name. */
+export async function suggestHmos(base: string, q: string, signal?: AbortSignal): Promise<HmoSuggestion[]> {
+  const body = await getJson(url(base, '/search/hmos', { q: q.trim(), limit: 20 }), { signal });
+  return (body.data as HmoSuggestion[]) ?? [];
 }
 
 export const suggestionLabel = (s: SpecialtySuggestion) => (s.kind === 'SUBSPECIALTY' && s.parent_name ? `${s.name} (${s.parent_name})` : s.name);

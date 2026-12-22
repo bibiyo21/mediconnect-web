@@ -134,3 +134,10 @@ button.button { border: var(--size-hairline) solid var(--color-primary); font: i
 .notice--success { background: var(--color-success-soft); }
 .notice--warning { background: var(--color-warning-soft); }
 div.notice, p.notice--warning { padding: var(--space-3); border-radius: var(--radius-md); }
+
+/* HMO payer choice (7B) */
+.choices { display: flex; flex-direction: column; gap: var(--space-3); margin: 0; padding: 0; border: 0; min-width: 0; }
+.choices > * { margin-block: 0; }
+.choices legend { font-weight: var(--font-weight-label); padding: 0; }
+.directory-filters .field { flex: 1 1 200px; }
+.directory-filters .field > label { flex: 0 0 auto; }

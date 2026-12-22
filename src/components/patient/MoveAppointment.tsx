@@ -9,6 +9,7 @@ import { SlotPicker } from '@/components/patient/SlotPicker';
 import { Button, Notice } from '@/components/ui';
 import { ApiError, del, get, post, userMessage } from '@/lib/api';
 import { formatFee, formatWhen, HOLD_ENDED, inDoubt, keepsKey, UNKNOWN_HOLD, useHoldRequest, useIdempotencyKey, type AppointmentDetail, type Hold } from '@/lib/appointments';
+import { MOVE_REOPENS } from '@/lib/hmo';
 import { NEXT_OPEN_DAYS, nextOpenWindow, openSlots, type AvailabilitySlot } from '@/lib/availability';
 import { useSession } from '@/lib/session';
 
@@ -192,6 +193,7 @@ export function MoveAppointment({ appointment: a, onClose }: Props) {
     <section className="booking" aria-labelledby="move">
       <h2 id="move" ref={heading} tabIndex={-1}>Move this appointment</h2>
       <p className="muted small">Choose a new time with the same doctor, service and place. Times are in Philippine time and can change until you hold one. Your current time stays booked until you confirm.</p>
+      {a.payer_type === 'HMO' ? <p className="muted small">{MOVE_REOPENS}</p> : null}
       {message ? <Notice tone="error">{message}</Notice> : null}
       {slots === 'loading' ? <p role="status" className="muted">Loading times…</p> : null}
       {slots === 'error' ? (

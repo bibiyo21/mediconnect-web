@@ -12,6 +12,7 @@ export type PublicDoctorDetail = components['schemas']['PublicDoctorDetailResour
 export type PublicClinicDetail = components['schemas']['PublicClinicDetailResource'];
 export type PublicService = components['schemas']['DoctorServiceResource'];
 export type PublicClinic = components['schemas']['PublicClinicResource'];
+export type AcceptedHmo = components['schemas']['PublicAcceptedHmoResource'];
 export type Page = { page: number; per_page: number; total: number; last_page: number };
 export type ClinicDoctor = { id: string; display_name: string; professional_title: string | null; primary_specialty: string | null; location_ids: string[] };
 export type Specialty = { id: string; name: string; slug: string };
@@ -44,6 +45,17 @@ export async function listDoctors(filters: { page?: number; city?: string; speci
 
 export const getDoctor = async (id: string) => (await get<PublicDoctorDetail>(`/doctors/${encodeURIComponent(id)}`))?.data ?? null;
 export const getDoctorServices = async (id: string) => (await get<PublicService[]>(`/doctors/${encodeURIComponent(id)}/services`))?.data ?? [];
+
+/** Checked, current acceptances. Optional like the open times: null (any failure) leaves the block out. */
+export async function getAcceptedHmos(id: string): Promise<AcceptedHmo[] | null> {
+  try {
+    const result = await get<AcceptedHmo[]>(`/doctors/${encodeURIComponent(id)}/accepted-hmos`);
+    return Array.isArray(result?.data) ? result.data : null;
+  } catch {
+    console.warn(JSON.stringify({ event: 'doctor_accepted_hmos_unavailable', doctor_id: id }));
+    return null;
+  }
+}
 
 /**
  * Open times for the profile's "Next open time" block (4.11). Optional and advisory: any failure
@@ -101,4 +113,4 @@ export const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Sa
 
 /** One statement of what can be booked, used by the home page and every directory page (CLAUDE.md §32.8). */
 export const BOOKING_STATUS =
-  "You can book in-person visits from a doctor's profile. A visit with a fee is confirmed only after you pay online, and online payment is still being set up and may not work yet. A time that is not paid for is released. HMO cannot be used for booking here yet.";
+  "You can book in-person visits from a doctor's profile. A visit with a fee is confirmed only after you pay online, and online payment is still being set up and may not work yet. A time that is not paid for is released. If a doctor accepts your HMO you can choose it when you book; the clinic confirms coverage separately.";

@@ -7,10 +7,12 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { HmoChoice } from '@/components/patient/HmoChoice';
 import { SlotPicker } from '@/components/patient/SlotPicker';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, del, get, post, userMessage } from '@/lib/api';
 import { formatFee, formatWhen, HOLD_ENDED, inDoubt, STATUS_LABELS, UNKNOWN_HOLD, unpaidMessage, useHoldRequest, useIdempotencyKey, type Appointment, type Dependent, type Hold } from '@/lib/appointments';
+import { COVERAGE_PENDING } from '@/lib/hmo';
 import { NEXT_OPEN_DAYS, nextOpenWindow, openSlots, type AvailabilitySlot } from '@/lib/availability';
 import { signInHref, withNext } from '@/lib/next';
 import { useSession } from '@/lib/session';
@@ -39,6 +41,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const [dependents, setDependents] = useState<Dependent[] | 'error'>([]);
   const [patientId, setPatientId] = useState('');
   const [hold, setHold] = useState<Hold | null>(null);
+  const [payer, setPayer] = useState<'SELF_PAY' | 'HMO'>('SELF_PAY');
+  const [cardId, setCardId] = useState('');
   const [booked, setBooked] = useState<Appointment | null>(null);
   // Whether the server offers payment for the booking. Unknown until the detail answers; the link waits for a yes.
   const [payable, setPayable] = useState<boolean | null>(null);
@@ -108,6 +112,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   /** The time is gone: say why and show what is open now. */
   const startAgain = (why: string) => {
     setHold(null);
+    setPayer('SELF_PAY');
+    setCardId('');
     setBookUnknown(false);
     setReleaseBlocked(false);
     choose(null);
@@ -142,7 +148,10 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     setMessage(null);
     setReleaseBlocked(false);
     try {
-      const data = await post('/appointments', { reservation_id: held.reservation_id, payer_type: 'SELF_PAY' }, { idempotencyKey: bookKey.keyFor(held.reservation_id) });
+      const body = payer === 'HMO'
+        ? { reservation_id: held.reservation_id, payer_type: 'HMO' as const, hmo_membership_id: cardId }
+        : { reservation_id: held.reservation_id, payer_type: 'SELF_PAY' as const };
+      const data = await post('/appointments', body, { idempotencyKey: bookKey.keyFor(JSON.stringify(body)) });
       bookKey.settle();
       if (leaving) setMessage('Your earlier request is saved below, so the time was not released. To give it up, open the appointment and cancel it.');
       setBooked(data);
@@ -201,7 +210,9 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           <dt>When</dt><dd>{formatWhen(booked.starts_at, booked.timezone)}</dd>
           <dt>Patient</dt><dd>{booked.patient.first_name} {booked.patient.last_name}</dd>
           <dt>Fee</dt><dd>{formatFee(booked.fee)}</dd>
+          <dt>Payment</dt><dd>{booked.payer_type === 'HMO' ? 'HMO' : 'Self-pay'}</dd>
         </dl>
+        {booked.payer_type === 'HMO' ? <p className="notice notice--warning" role="status">{COVERAGE_PENDING}</p> : null}
         <p>
           {unpaid && payable === true
             ? <Link className="button" href={`/account/appointments/${booked.id}`}>Go to payment</Link>
@@ -227,7 +238,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     const info = describe(slot);
     const patient = Array.isArray(dependents) ? dependents.find((d) => d.id === patientId) : undefined;
     const free = info.fee === 'Free';
-    const button = !free && info.fee ? 'Reserve this time' : 'Book this time';
+    const hmo = payer === 'HMO';
+    const button = !hmo && !free && info.fee ? 'Reserve this time' : 'Book this time';
     return (
       <section className="detail-section wrap" aria-labelledby="review">
         <h2 id="review" ref={stepHeading} tabIndex={-1}>Check and book</h2>
@@ -239,16 +251,26 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           <dt>Where</dt><dd>{info.place}</dd>
           <dt>Service</dt><dd>{info.service}</dd>
           <dt>Patient</dt><dd>{patient ? `${patient.first_name} ${patient.last_name}` : 'Myself'}</dd>
-          <dt>Payment</dt><dd>Self-pay{info.fee ? `. Listed fee: ${info.fee}` : ''}</dd>
+          <dt>Listed fee</dt><dd>{info.fee ?? 'Not listed'}</dd>
         </dl>
-        {free ? null : (
+        <HmoChoice
+          // A different patient has different cards.
+          key={patientId}
+          dependentId={patientId}
+          date={slot.local_date}
+          payer={payer}
+          cardId={cardId}
+          disabled={busy || bookUnknown}
+          onPayer={(p) => { setPayer(p); setMessage(null); }}
+          onCard={(id) => { setCardId(id); setMessage(null); }}
+        />
+        {free || hmo ? null : (
           <p className="notice notice--warning" role="note">
             {info.fee ? '' : 'If this service has a fee: '}Reserving does not confirm your visit; payment does. Online payment is still being set up and may not work yet. An unpaid time is released and you will not have a visit.
           </p>
         )}
-        <p className="muted small">HMO cannot be used for booking here yet.</p>
         <div className="actions">
-          <Button loading={busy} onClick={() => void book(hold, button)}>{busy ? 'Please wait…' : button}</Button>
+          <Button loading={busy} disabled={hmo && !cardId} onClick={() => void book(hold, button)}>{busy ? 'Please wait…' : button}</Button>
           <Button variant="secondary" disabled={busy || releaseBlocked} onClick={() => void (bookUnknown ? book(hold, button, true) : release(hold, slot.timezone))}>Choose another time</Button>
         </div>
         <p><Link href="/account/appointments">My appointments</Link></p>

@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { BookingNotice, DirectoryUnavailableNotice } from '@/components/Directory';
 import { nextOpenLines, NEXT_OPEN_GUIDE, NEXT_OPEN_NONE, nextOpenWindow } from '@/lib/availability';
-import { DirectoryUnavailable, getDoctor, getDoctorAvailability, getDoctorServices, isUuid, languageName } from '@/lib/directory';
+import { DirectoryUnavailable, getAcceptedHmos, getDoctor, getDoctorAvailability, getDoctorServices, isUuid, languageName } from '@/lib/directory';
 
 type Params = Promise<{ id: string }>;
 
@@ -55,6 +55,10 @@ export default async function DoctorPage({ params }: { params: Params }) {
         <NextOpenTime doctorId={id} locations={doctor.practice_locations} />
       </Suspense>
 
+      <Suspense fallback={null}>
+        <AcceptedHmos doctorId={id} locations={doctor.practice_locations} />
+      </Suspense>
+
       <section className="detail-section" aria-labelledby="where">
         <h2 id="where">Where to see {doctor.display_name}</h2>
         {doctor.practice_locations.length === 0 && online.length === 0 ? <p className="muted">No clinics or services listed yet.</p> : null}
@@ -90,6 +94,33 @@ function ServiceList({ services }: { services: Awaited<ReturnType<typeof getDoct
         <li key={s.id}><span>{s.name} · {s.duration_minutes} min</span><strong>{s.fee.amount === 0 ? 'Free' : s.fee.formatted}</strong></li>
       ))}
     </ul>
+  );
+}
+
+async function AcceptedHmos({ doctorId, locations }: { doctorId: string; locations: { clinic_location_id: string; clinic_name: string; location_name: string }[] }) {
+  const rows = await getAcceptedHmos(doctorId);
+  if (rows === null) return null;
+  const byHmo = new Map<string, { name: string; places: string[] }>();
+  for (const r of rows) {
+    const at = locations.find((l) => l.clinic_location_id === r.clinic_location_id);
+    const place = r.consultation_type === 'ONLINE' ? 'Online' : at ? `${at.clinic_name}, ${at.location_name}` : 'A clinic not listed here';
+    const line = `${place}${r.plan ? `, ${r.plan.name} plan only` : ''}${r.loa_required ? ', approval letter (LOA) needed' : ''}`;
+    const entry = byHmo.get(r.hmo.id) ?? { name: r.hmo.name, places: [] };
+    if (!entry.places.includes(line)) entry.places.push(line);
+    byHmo.set(r.hmo.id, entry);
+  }
+  return (
+    <section className="detail-section" aria-labelledby="hmos">
+      <h2 id="hmos">HMOs this doctor accepts</h2>
+      {byHmo.size === 0 ? (
+        <p className="muted">No HMO acceptance has been checked for this doctor yet. Ask the clinic.</p>
+      ) : (
+        <ul className="plain-list">
+          {[...byHmo].map(([hmoId, h]) => <li key={hmoId}><strong>{h.name}:</strong> {h.places.join('; ')}</li>)}
+        </ul>
+      )}
+      <p className="muted small">This is not a promise of coverage. The clinic confirms your coverage for each visit.</p>
+    </section>
   );
 }
 

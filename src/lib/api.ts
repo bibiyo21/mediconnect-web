@@ -87,7 +87,7 @@ export async function getPage<P extends GetPath>(path: P, options: CallOptions =
 }
 
 /** A state-changing call: fetches Sanctum's CSRF cookie first, then echoes it back in X-XSRF-TOKEN. */
-async function write<T>(method: 'POST' | 'DELETE', url: string, body: unknown, idempotencyKey?: string): Promise<T> {
+async function write<T>(method: 'POST' | 'PATCH' | 'DELETE', url: string, body: unknown, idempotencyKey?: string): Promise<T> {
   await request(new URL('/sanctum/csrf-cookie', API_URL).toString(), {});
   const token = document.cookie.split('; ').find((c) => c.startsWith('XSRF-TOKEN='));
   const headers: Record<string, string> = { Accept: 'application/json' };
@@ -99,6 +99,13 @@ async function write<T>(method: 'POST' | 'DELETE', url: string, body: unknown, i
 
 export function post<P extends PostPath>(path: P, body?: PostBody<P>, options: CallOptions = {}): Promise<PostData<P>> {
   return write<PostData<P>>('POST', urlFor(path, options), body, options.idempotencyKey);
+}
+
+type PatchPath = { [P in keyof paths]: paths[P] extends { patch: object } ? P : never }[keyof paths];
+type PatchBody<P extends PatchPath> = paths[P] extends { patch: { requestBody?: { content: { 'application/json': infer B } } } } ? B : never;
+
+export function patch<P extends PatchPath>(path: P, body: PatchBody<P>, options: CallOptions = {}): Promise<unknown> {
+  return write('PATCH', urlFor(path, options), body);
 }
 
 export function del<P extends DeletePath>(path: P, options: CallOptions = {}): Promise<unknown> {

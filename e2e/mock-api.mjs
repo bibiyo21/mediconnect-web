@@ -7,6 +7,8 @@ const DOCTOR = '01a1ed01-0000-7000-8000-00000000d001';
 const CLINIC = '01a1ec01-0000-7000-8000-00000000c001';
 const LOCATION = '01a1ec01-0000-7000-8000-00000000l001';
 
+const HMO = '01a1ed01-0000-7000-8000-0000000000b1';
+
 const doctor = {
   id: DOCTOR, display_name: 'Dr. Ana Reyes', professional_title: 'MD', licence_verified: true, primary_specialty: 'Pediatrics',
   specialties: [{ specialty_id: 'sp1', name: 'Pediatrics', subspecialty: null, board_certified: true }], languages: ['en', 'fil'], years_experience: 8,
@@ -112,6 +114,8 @@ const routes = [
   [new RegExp(`^/api/v1/doctors/(${DOCTOR}|${DOCTOR_NONE}|${DOCTOR_BROKEN})/availability$`), (url) => availability(url, url.pathname.split('/')[4])],
   [new RegExp(`^/api/v1/clinics/${CLINIC}$`), () => ok(clinic)],
   [new RegExp(`^/api/v1/clinics/${CLINIC}/doctors$`), () => ok([{ id: DOCTOR, display_name: 'Dr. Ana Reyes', professional_title: 'MD', primary_specialty: 'Pediatrics', location_ids: [LOCATION] }])],
+  [new RegExp(`^/api/v1/doctors/${DOCTOR}/accepted-hmos$`), () => ok([{ hmo: { id: HMO, name: 'Sample Health HMO' }, plan: null, clinic_location_id: LOCATION, consultation_type: 'IN_PERSON', loa_required: true }])],
+  [/^\/api\/v1\/search\/hmos$/, () => ok([{ id: HMO, name: 'Sample Health HMO', organization_type: 'HMO' }], searchMeta(1))],
   [/^\/api\/v1\/specialties$/, () => ok([{ id: 'sp1', name: 'Pediatrics', slug: 'pediatrics' }])],
   [/^\/api\/v1\/search\/doctors$/, searchDoctors],
   [/^\/api\/v1\/search\/specialties$/, () => ok(suggestions, searchMeta(2))],

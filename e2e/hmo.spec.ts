@@ -92,6 +92,21 @@ test('appointment with a rejected coverage check keeps the visit and offers self
   await check(page);
 });
 
+test('a completed HMO visit shows what the clinic recorded that the patient paid', async ({ page }) => {
+  await mockAccount(page);
+  await page.route(new RegExp(`:3999/api/v1/appointments/${APPOINTMENT}$`), (route) => route.fulfill({ status: 200, headers, json: { success: true, meta: {}, message: null, data: {
+    id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'COMPLETED', consultation_type: 'IN_PERSON', starts_at: '2026-12-22T01:00:00Z', ends_at: '2026-12-22T01:20:00Z', timezone: 'Asia/Manila',
+    patient: { id: 'p1', first_name: LONG, last_name: LONG }, doctor: { id: DOCTOR, display_name: LONG }, location: null, service: { id: 'sv1', name: LONG }, payer_type: 'HMO', fee: { amount: 70000, currency: 'PHP' },
+    hold_expires_at: null, needs_rescheduling: false, history: [], reschedule_proposal: null, allowed_actions: [], doctor_service_mode_id: 'm1',
+    coverage: { id: 'cov1', status: 'REJECTED', loa_required: false, checked_at: null, self_pay_consented: true, blocking_reason: null },
+    clinic_payment: { amount_collected: 52000, currency: 'PHP', recorded_at: '2026-12-22T03:00:00Z' },
+  } } }));
+  await page.goto(`/account/appointments/${APPOINTMENT}`);
+  await expect(page.getByText('The clinic recorded that you paid ₱520.00 on Tue, Dec 22, 2026.', { exact: false })).toBeVisible();
+  await expect(page.getByText('This is not an official receipt.', { exact: false })).toBeVisible();
+  await check(page);
+});
+
 test('doctor profile lists accepted HMOs and search can filter by one', async ({ page }) => {
   await page.goto(`/doctors/${DOCTOR}`);
   await expect(page.getByRole('heading', { name: 'HMOs this doctor accepts' })).toBeVisible();

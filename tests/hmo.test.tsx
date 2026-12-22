@@ -144,6 +144,18 @@ describe('coverage on the appointment', () => {
     expect(screen.queryByText('You agreed to pay the fee yourself.')).toBeNull();
   });
 
+  it('shows what the clinic recorded as paid, as its record and not a receipt', async () => {
+    const paid = (amount_collected: number) => ok({ ...appointment, status: 'COMPLETED', allowed_actions: [], coverage: { ...coverage, status: 'REJECTED', self_pay_consented: true }, clinic_payment: { amount_collected, currency: 'PHP', recorded_at: '2026-12-22T03:00:00Z' } });
+    routes['GET /appointments/a1'] = paid(52000);
+    inSession(<AppointmentView id="a1" />);
+    await screen.findByText('The clinic recorded that you paid ₱520.00 on Tue, Dec 22, 2026. Not right? Contact the clinic or support. This is not an official receipt.');
+    cleanup();
+    routes['GET /appointments/a1'] = paid(0);
+    inSession(<AppointmentView id="a1" />);
+    await screen.findByText(/collected no payment from you/);
+    expect(screen.queryByText(/you paid Free/)).toBeNull();
+  });
+
   it('keeps the agreement on a completed visit, and rewords a refused consent', async () => {
     routes['GET /appointments/a1'] = ok({ ...appointment, status: 'COMPLETED', allowed_actions: [], coverage: { ...coverage, status: 'REJECTED', self_pay_consented: true } });
     inSession(<AppointmentView id="a1" />);

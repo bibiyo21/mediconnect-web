@@ -9,7 +9,7 @@ import { PaymentPanel } from '@/components/patient/PaymentPanel';
 import { RescheduleProposal } from '@/components/patient/RescheduleProposal';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
-import { cancellationOutcome, formatFee, formatWhen, inDoubt, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
+import { cancellationOutcome, formatDate, formatFee, formatWhen, inDoubt, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
 import { useSession } from '@/lib/session';
 
 type Reason = components['schemas']['CancellationReason'];
@@ -188,6 +188,8 @@ export function AppointmentView({ id }: { id: string }) {
 
       {a.coverage ? <CoveragePanel key={`${a.coverage.id}:${a.starts_at}`} appointment={a} coverage={a.coverage} onChanged={load} /> : null}
 
+      {a.clinic_payment ? <ClinicPaymentLine payment={a.clinic_payment} timezone={a.timezone} /> : null}
+
       {a.payer_type === 'SELF_PAY' && a.fee.amount > 0 ? <PaymentPanel appointment={a} onChanged={load} /> : null}
 
       {a.allowed_actions.includes('reschedule') && !asking && !confirming ? (
@@ -234,5 +236,18 @@ export function AppointmentView({ id }: { id: string }) {
         )
       ) : null}
     </div>
+  );
+}
+
+/** What the clinic recorded that the patient paid at its desk. Its statement, not a receipt; a voided record is not sent. */
+function ClinicPaymentLine({ payment, timezone }: { payment: NonNullable<AppointmentDetail['clinic_payment']>; timezone: string }) {
+  const on = formatDate(payment.recorded_at, timezone);
+  return (
+    <p className="notice" role="note">
+      {payment.amount_collected === 0
+        ? `The clinic recorded on ${on} that it collected no payment from you for this visit.`
+        : `The clinic recorded that you paid ${formatFee({ amount: payment.amount_collected, currency: payment.currency })} on ${on}.`}{' '}
+      Not right? Contact the clinic or support. This is not an official receipt.
+    </p>
   );
 }

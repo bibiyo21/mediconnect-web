@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import HomePage from '@/app/page';
 import { BookingNotice } from '@/components/Directory';
@@ -35,5 +35,17 @@ describe('public site shell', () => {
   it('lets only this site ask for location ("near me", D-43); camera and microphone stay off', () => {
     const policy = securityHeaders.find((h) => h.key === 'Permissions-Policy')?.value;
     expect(policy).toBe('camera=(), microphone=(), geolocation=(self)');
+  });
+});
+
+describe('home page features', () => {
+  it('marks only what exists as available', () => {
+    render(<HomePage />);
+    const phase = (title: string) => screen.getByRole('heading', { name: title }).closest('li')?.querySelector('.feature__phase')?.textContent;
+    expect(phase('Search by HMO and time')).toBe('Available now');
+    expect(phase('Use your HMO')).toBe('Available now');
+    expect(phase('Join a clinic queue')).toBe('Planned');
+    expect(phase('Consult online')).toBe('Planned');
+    cleanup();
   });
 });

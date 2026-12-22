@@ -5,16 +5,16 @@ import { BOOKING_STATUS } from '@/lib/directory';
 
 /**
  * Public home page. MediConnect is in development: nothing here offers a
- * search, booking or account action that does not exist yet. Each planned
- * feature is labelled Planned, or ready for launch once it is built
+ * search, booking or account action that does not exist yet. Each feature
+ * is labelled Planned, Available now, or ready for launch once it is built
  * (development-roadmap.md has the phases).
  */
 const FEATURES = [
-  { icon: 'find-a-doctor', title: 'Search by HMO and time', body: 'Filter doctors by the HMO you use and by available dates and times.', phase: 'Planned' },
+  { icon: 'find-a-doctor', title: 'Search by HMO and time', body: 'Filter doctors by the HMO they accept and by open in-person times. This is not a promise of coverage.', phase: 'Available now' },
   { icon: 'book-appointment', title: 'Book an appointment', body: 'Reserve a clinic visit or an online consultation, with no double booking.', phase: 'Planned' },
   { icon: 'hospitals-clinics', title: 'Join a clinic queue', body: 'Register as a walk-in and follow your place in line.', phase: 'Planned' },
   { icon: 'video-consultation', title: 'Consult online', body: 'Private video rooms that fall back to audio on a weak connection.', phase: 'Planned' },
-  { icon: 'hmo-coverage', title: 'Use your HMO', body: 'Save your membership. Coverage is confirmed by the clinic, never assumed.', phase: 'Planned' },
+  { icon: 'hmo-coverage', title: 'Use your HMO', body: 'Save your HMO card and choose it when you book. Coverage is confirmed by the clinic, never assumed.', phase: 'Available now' },
   { icon: 'family-dependents', title: 'Care for your family', body: 'Manage your children’s and parents’ profiles from one account.', phase: 'Ready for the app launch' },
 ] as const;
 
@@ -55,7 +55,7 @@ export default function HomePage() {
       </section>
 
       <section id="features" className="section" aria-labelledby="features-title">
-        <h2 id="features-title">What you will be able to do</h2>
+        <h2 id="features-title">What you can do, and what is coming</h2>
         <ul className="feature-grid">
           {FEATURES.map((f) => (
             <li key={f.title} className="feature">

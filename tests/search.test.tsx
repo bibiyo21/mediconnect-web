@@ -188,3 +188,14 @@ describe('open-time filters (4.11)', () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe('DoctorSearch opened from an HMO link', () => {
+  const HMO = '01a1ed01-0000-7000-8000-0000000000b1';
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('names the HMO in the filter, not "the chosen HMO"', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => new Response(JSON.stringify({ success: true, data: String(url).includes('/search/hmos') ? [{ id: HMO, name: 'Test HMO', organization_type: 'HMO' }] : [], meta: { found: 0, next_cursor: null, degraded: false } }), { status: 200 })));
+    render(<DoctorSearch apiUrl="https://api.test/api/v1" specialties={[]} initialFilters={{ ...emptyFilters, hmo: HMO }} initialPage={page} />);
+    expect(await screen.findByText(/Doctors listed as accepting Test HMO\./)).toBeTruthy();
+  });
+});

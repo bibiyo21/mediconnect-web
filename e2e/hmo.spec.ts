@@ -34,9 +34,27 @@ async function check(page: Page) {
 test('HMO cards: list, add form and labels', async ({ page }) => {
   await mockAccount(page);
   await page.goto('/account/hmo-cards');
-  await expect(page.getByText('••••4321')).toBeVisible();
+  await expect(page.getByText('Card ••••4321')).toBeVisible();
   await page.getByRole('button', { name: 'Add a card' }).click();
   await expect(page.getByLabel('Card number')).toBeVisible();
+  await page.getByRole('button', { name: 'My HMO is not listed' }).click();
+  await expect(page.getByLabel('HMO name, as written on your card')).toBeFocused();
+  await page.getByLabel(/Relationship/).selectOption('CHILD');
+  await expect(page.getByLabel(/Principal member/)).toBeHidden(); // no HMO chosen yet
+  await check(page);
+});
+
+test('booking: the HMO payment step', async ({ page }) => {
+  await mockAccount(page);
+  await page.route(/:3999\/api\/v1\/availability\/holds$/, (route) =>
+    route.fulfill({ status: 201, headers, json: { success: true, data: { reservation_id: 'r1', slot_id: 's1', starts_at: soon, ends_at: soon, expires_at: soon }, meta: {}, message: null } }));
+  await page.route(/:3999\/api\/v1\/doctors\/[^/]+\/availability/, (route) =>
+    route.fulfill({ status: 200, headers, json: { success: true, data: [{ slot_id: 's1', starts_at: soon, ends_at: soon, local_date: soon.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: null, doctor_service_id: 'sv1', service_name: LONG, consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' }], meta: {}, message: null } }));
+  await page.goto(`/book/${DOCTOR}`);
+  await page.getByRole('button', { name: /^\d{1,2}:\d{2}/ }).first().click();
+  await page.getByRole('button', { name: 'Hold this time' }).click();
+  await page.getByRole('radio', { name: 'Use an HMO card' }).check();
+  await expect(page.getByRole('combobox', { name: 'HMO card' })).toBeVisible();
   await check(page);
 });
 

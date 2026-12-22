@@ -216,3 +216,139 @@ describe('HMO cards', () => {
     await screen.findByText('The card was removed.');
   });
 });
+
+describe('HMO cards: unlisted HMO and principal member', () => {
+  const create = 'POST /patients/me/hmo-memberships';
+  const submit = 'POST /hmos/submissions';
+  const fill = () => {
+    fireEvent.change(screen.getByLabelText('Card number'), { target: { value: 'AB12-4321' } });
+    fireEvent.change(screen.getByLabelText('Name on the card'), { target: { value: 'Juan Testpatient' } });
+  };
+  const sendName = async (name: string) => {
+    await press('Add a card');
+    await press('My HMO is not listed');
+    fireEvent.change(screen.getByLabelText('HMO name, as written on your card'), { target: { value: name } });
+    await press('Send for review');
+  };
+
+  it('sends an unlisted name for review and saves the card against it, never as accredited', async () => {
+    const submission = { id: 'sub1', name: 'New Care', status: 'PENDING_REVIEW', resolved_hmo: null, created_at: soon };
+    routes[submit] = ok({ outcome: 'SUBMITTED', created: true, hmo: null, submission, candidates: [] }, 201);
+    routes[create] = ok(card, 201);
+    inSession(<HmoCards />);
+    await sendName('New Care');
+    await screen.findByText(/We sent “New Care” for review. It is not a listed or accredited HMO./);
+    fill();
+    await press('Save card');
+    await screen.findByText('The card was saved.');
+    expect(sent(submit)[0].body).toEqual({ input: 'New Care' });
+    expect(sent(create)[0].body).toMatchObject({ hmo_submission_id: 'sub1' });
+    expect(sent(create)[0].body).not.toHaveProperty('hmo_id');
+  });
+
+  it('chooses the listed HMO when the server matches the name', async () => {
+    routes['GET /search/hmos'] = ok([]);
+    routes[submit] = ok({ outcome: 'MATCHED', created: false, hmo: { id: HMO, name: 'Test HMO' }, submission: null, candidates: [] });
+    routes[create] = ok(card, 201);
+    inSession(<HmoCards />);
+    await sendName('Test HMO');
+    await screen.findByText('Test HMO is on our list, so we chose it for you.');
+    expect(screen.getByRole('option', { name: 'Test HMO' })).toBeTruthy();
+    fill();
+    await press('Save card');
+    await screen.findByText('The card was saved.');
+    expect(sent(create)[0].body).toMatchObject({ hmo_id: HMO });
+  });
+
+  it('shows a pending or rejected name as unusable', async () => {
+    const submission = { id: 'sub1', submitted_name: 'New Care', status: 'PENDING_REVIEW', pending_review: true };
+    routes['GET /patients/me/hmo-memberships'] = ok([
+      { ...card, hmo: null, submission },
+      { ...card, id: 'card3', hmo: null, submission: { ...submission, id: 'sub2', status: 'REJECTED', pending_review: false } },
+    ]);
+    inSession(<HmoCards />);
+    await screen.findByText(/being reviewed. It is not a listed or accredited HMO/);
+    expect(screen.getByText(/This HMO name is not on our list/)).toBeTruthy();
+  });
+
+  it('saves a dependent’s card with the relationship and the principal member’s card', async () => {
+    routes['GET /patients/me/dependents'] = ok([{ id: 'dep1', first_name: 'Ana', last_name: 'Testpatient' }]);
+    routes['GET /patients/me/hmo-memberships'] = ok([card, { ...card, id: 'card5', patient_profile_id: 'dep1', membership_number_masked: '••••5555' }]);
+    routes[create] = ok(card, 201);
+    inSession(<HmoCards />);
+    await screen.findByText('(for Ana Testpatient)');
+    await press('Add a card');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Whose card is it?' }), { target: { value: 'dep1' } });
+    await screen.findByRole('option', { name: 'Test HMO' });
+    fireEvent.change(screen.getByRole('combobox', { name: 'HMO' }), { target: { value: HMO } });
+    expect(screen.queryByRole('combobox', { name: /Principal member/ })).toBeNull();
+    fireEvent.change(screen.getByRole('combobox', { name: /Relationship/ }), { target: { value: 'CHILD' } });
+    fireEvent.change(screen.getByRole('combobox', { name: /Principal member/ }), { target: { value: 'card1' } });
+    fill();
+    await press('Save card');
+    await screen.findByText('The card was saved.');
+    expect(sent(create)[0].body).toMatchObject({ patient_profile_id: 'dep1', relationship_to_principal: 'CHILD', principal_member_id: 'card1' });
+  });
+
+  it('clears the principal card when the relationship becomes "principal member"', async () => {
+    const other = { ...card, id: 'card2', membership_number_masked: '••••9999' };
+    routes['GET /patients/me/hmo-memberships'] = ok([{ ...card, relationship_to_principal: 'SPOUSE', principal_member_id: 'card2' }, other]);
+    routes['PATCH /patients/me/hmo-memberships/card1'] = ok(card);
+    inSession(<HmoCards />);
+    fireEvent.click((await screen.findAllByRole('button', { name: /^Edit/ }))[0]);
+    fireEvent.change(screen.getByRole('combobox', { name: /Relationship/ }), { target: { value: 'SELF' } });
+    await press('Save card');
+    await screen.findByText('The card was saved.');
+    expect(sent('PATCH /patients/me/hmo-memberships/card1')[0].body).toEqual({ relationship_to_principal: 'SELF', principal_member_id: null });
+  });
+});
+
+describe('HMO booking edge cases', () => {
+  const flow = () => inSession(<BookingFlow doctorId="d1" doctorName="Dr. Test" services={[{ id: 'sv1', name: 'Consultation', minutes: 20, fee: '₱700.00' }]} locations={[{ id: 'l1', label: 'Test Clinic' }]} />);
+  const hold = () => ok({ reservation_id: 'r1', slot_id: SLOT, starts_at: soon, ends_at: soon, expires_at: soon }, 201);
+
+  it('shows why an HMO booking is refused and books nothing', async () => {
+    routes['POST /availability/holds'] = hold();
+    routes['POST /appointments'] = [422, { success: false, code: 'VALIDATION_ERROR', message: 'This clinic cannot take that HMO.', errors: {} }];
+    flow();
+    await press('Hold this time');
+    fireEvent.click(await screen.findByRole('radio', { name: 'Use an HMO card' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: 'HMO card' }), { target: { value: 'card1' } });
+    await press('Book this time');
+    await screen.findByText('This clinic cannot take that HMO.');
+    expect(screen.queryByRole('heading', { name: 'Appointment confirmed' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Book this time' })).toHaveProperty('disabled', false);
+  });
+
+  it('asks for the dependent’s cards when the time is for a dependent', async () => {
+    routes['GET /patients/me/dependents'] = ok([{ id: 'dep1', first_name: 'Ana', last_name: 'Testpatient' }]);
+    routes['POST /availability/holds'] = hold();
+    const seen: string[] = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn((url: string | URL, init?: RequestInit) => { seen.push(String(url)); return inner(url, init); }));
+    flow();
+    await screen.findByRole('option', { name: /Ana/ });
+    fireEvent.change(screen.getByRole('combobox', { name: /patient|Who/i }), { target: { value: 'dep1' } });
+    await press('Hold this time');
+    fireEvent.click(await screen.findByRole('radio', { name: 'Use an HMO card' }));
+    await screen.findByRole('combobox', { name: 'HMO card' });
+    expect(seen.find((u) => u.includes('hmo-memberships'))).toContain('patient_profile_id=dep1');
+  });
+
+  it('warns that moving an HMO visit reopens the check, then shows it as not confirmed', async () => {
+    const later = new Date(Date.parse(soon) + 3600_000).toISOString();
+    const verified = { ...appointment, allowed_actions: ['reschedule'], coverage: { ...coverage, status: 'VERIFIED' } };
+    routes['GET /appointments/a1'] = ok(verified);
+    routes['GET /doctors/d1/availability'] = ok([{ ...slot, starts_at: later, ends_at: later, local_date: later.slice(0, 10) }]);
+    routes['POST /availability/holds'] = ok({ reservation_id: 'r1', slot_id: SLOT, starts_at: later, ends_at: later, expires_at: soon }, 201);
+    routes['POST /appointments/a1/reschedule'] = ok({ ...verified, starts_at: later });
+    inSession(<AppointmentView id="a1" />);
+    await press('Move appointment');
+    await screen.findByText(/check your HMO coverage again/);
+    fireEvent.click(await screen.findByRole('button', { name: /^\d{1,2}:\d{2}/ }));
+    await press('Hold this time');
+    routes['GET /appointments/a1'] = ok({ ...verified, starts_at: later, coverage });
+    await press('Confirm new time');
+    await screen.findByRole('heading', { name: 'HMO coverage: Not confirmed yet' });
+  });
+});

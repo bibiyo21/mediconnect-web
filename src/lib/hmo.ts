@@ -47,7 +47,7 @@ export function nextSteps(coverage: Coverage, canPay: boolean, canCancel: boolea
 
 /** Why a saved card cannot be chosen for a visit on `date` (YYYY-MM-DD); null when it may be. The server checks again. */
 export function cardBlocked(card: Membership, date: string): string | null {
-  if (!card.hmo) return 'its HMO is not on our list yet';
+  if (!card.hmo) return card.submission?.pending_review === false ? 'its HMO is not on our list' : 'its HMO is not on our list yet';
   if (!card.hmo.listed) return 'its HMO is not listed at the moment';
   if (card.valid_from && card.valid_from > date) return 'it is not valid yet on that date';
   if (card.valid_until && card.valid_until < date) return 'it has expired by that date';

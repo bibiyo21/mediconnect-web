@@ -11,6 +11,7 @@ import { API_URL, ApiError, del, get, getPage, patch, post, serverFieldErrors, u
 import { inDoubt, useIdempotencyKey, type Dependent } from '@/lib/appointments';
 import { cardLabel, type Membership } from '@/lib/hmo';
 import { useSession } from '@/lib/session';
+import type { components } from '@mediconnect/api-types';
 
 type Data = { cards: Membership[]; selfId: string; dependents: Dependent[] } | 'loading' | { error: string };
 type Editing = null | 'new' | Membership;
@@ -100,6 +101,7 @@ export function HmoCards() {
           card={editing === 'new' ? null : editing}
           selfId={data.selfId}
           dependents={data.dependents}
+          cards={data.cards}
           onFail={fail}
           onDone={done}
           onClose={() => { setEditing(null); heading.current?.focus(); }}
@@ -116,7 +118,8 @@ export function HmoCards() {
             <p>Card {c.membership_number_masked}{c.plan ? ` · ${c.plan.name}` : ''}</p>
             <p>{c.member_name} <span className="muted">(for {whose(c.patient_profile_id)})</span></p>
             {c.valid_until ? <p className="muted small">{c.expired ? 'Expired on' : 'Valid until'} {c.valid_until}</p> : null}
-            {c.submission?.pending_review ? <p className="notice notice--warning" role="note">This HMO is being reviewed, so the card cannot be used to book yet.</p> : null}
+            {c.submission?.pending_review ? <p className="notice notice--warning" role="note">This HMO is being reviewed. It is not a listed or accredited HMO, so the card cannot be used to book.</p> : null}
+            {!c.hmo && c.submission && !c.submission.pending_review ? <p className="notice notice--warning" role="note">This HMO name is not on our list, so the card cannot be used to book.</p> : null}
             {removing === c.id ? (
               <div role="group" aria-labelledby={`remove-${c.id}`}>
                 <p id={`remove-${c.id}`}>Remove this card<span className="sr-only">, {cardLabel(c)}</span>? Past bookings keep their record of it. If an upcoming visit uses this card, the clinic cannot confirm its coverage and you cannot move that visit.</p>
@@ -138,20 +141,113 @@ export function HmoCards() {
   );
 }
 
+type Relationship = NonNullable<components['schemas']['StoreMembershipRequest']['relationship_to_principal']>;
+const RELATIONSHIPS: Record<Relationship, string> = { SELF: 'This is the principal member', SPOUSE: 'Spouse', CHILD: 'Child', PARENT: 'Parent', OTHER: 'Other' };
+
+type Submitted = { id: string; name: string };
+type Candidate = { hmo_id: string; name: string };
+
+/** "My HMO is not listed" (CLAUDE.md §13.5): sends the name for review. Nothing sent here is ever shown as accredited. */
+function UnlistedHmo({ submitted, onFail, onListed, onSubmitted }: {
+  submitted: Submitted | null;
+  onFail: (error: unknown) => string;
+  onListed: (id: string, name: string) => void;
+  onSubmitted: (submission: Submitted) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const key = useIdempotencyKey();
+
+  const send = async () => {
+    if (busy) return;
+    const input = name.trim();
+    if (input.length < 2) return setError('Enter the HMO name.');
+    setBusy(true);
+    setError('');
+    setNote('');
+    try {
+      const data = await post('/hmos/submissions', { input }, { idempotencyKey: key.keyFor(input) });
+      key.settle();
+      // The generated schema describes only one of the two outcomes, so the shape is read by hand.
+      const out = data as unknown as { outcome: 'MATCHED' | 'SUBMITTED'; hmo: { id: string; name: string } | null; submission: Submitted | null; candidates: Candidate[] };
+      setOpen(false);
+      if (out.outcome === 'MATCHED' && out.hmo) {
+        setCandidates([]);
+        setNote(`${out.hmo.name} is on our list, so we chose it for you.`);
+        onListed(out.hmo.id, out.hmo.name);
+      } else if (out.submission) {
+        setCandidates(out.candidates);
+        onSubmitted({ id: out.submission.id, name: input });
+      }
+    } catch (failure) {
+      key.settle(failure);
+      setError(serverFieldErrors(failure, { input: 'input' }).input ?? onFail(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      {note ? <p role="status">{note}</p> : null}
+      {submitted ? (
+        <>
+          <p className="notice notice--warning" role="status">We sent “{submitted.name}” for review. It is not a listed or accredited HMO. You can save your card, but you cannot book with it while it is being reviewed.</p>
+          {candidates.length > 0 ? (
+            <div role="group" aria-label="Listed HMOs with a similar name">
+              <p className="small">Did you mean one of these listed HMOs?</p>
+              <div className="actions">
+                {candidates.map((c) => <Button key={c.hmo_id} type="button" variant="secondary" onClick={() => { setCandidates([]); onListed(c.hmo_id, c.name); }}>Use {c.name}</Button>)}
+              </div>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+      {open ? (
+        <>
+          <TextField
+            label="HMO name, as written on your card"
+            value={name}
+            maxLength={200}
+            autoComplete="off"
+            autoFocus
+            error={error}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void send(); } }}
+          />
+          <p><Button type="button" variant="secondary" loading={busy} onClick={() => void send()}>{busy ? 'Sending…' : 'Send for review'}</Button></p>
+        </>
+      ) : (
+        <p><Button type="button" variant="secondary" onClick={() => setOpen(true)}>My HMO is not listed</Button></p>
+      )}
+    </>
+  );
+}
+
 type FormProps = {
   card: Membership | null;
   selfId: string;
   dependents: Dependent[];
+  cards: Membership[];
   onFail: (error: unknown) => string;
   onDone: (text: string) => Promise<void>;
   onClose: () => void;
 };
 
-const FIELDS = { patient_profile_id: 'patient', hmo_id: 'hmo', hmo_plan_id: 'plan', membership_number: 'number', member_name: 'member', valid_from: 'from', valid_until: 'until' };
+const FIELDS = { patient_profile_id: 'patient', hmo_id: 'hmo', hmo_plan_id: 'plan', membership_number: 'number', member_name: 'member', relationship_to_principal: 'relationship', principal_member_id: 'principal', valid_from: 'from', valid_until: 'until' };
 
-function CardForm({ card, selfId, dependents, onFail, onDone, onClose }: FormProps) {
+function CardForm({ card, selfId, dependents, cards, onFail, onDone, onClose }: FormProps) {
   const [patient, setPatient] = useState(card?.patient_profile_id ?? selfId);
   const [hmoId, setHmoId] = useState(card?.hmo?.id ?? '');
+  const [hmoName, setHmoName] = useState('');
+  // An HMO that is not on the list, sent for review. The card is saved against it instead of an HMO.
+  const [submitted, setSubmitted] = useState<Submitted | null>(null);
+  const [relationship, setRelationship] = useState<string>(card?.relationship_to_principal ?? '');
+  const [principal, setPrincipal] = useState<string>(card?.principal_member_id ?? '');
   const [plans, setPlans] = useState<{ hmoId: string; list: { id: string; name: string }[] }>({ hmoId: '', list: [] });
   const [plan, setPlan] = useState(card?.plan?.id ?? '');
   const [number, setNumber] = useState('');
@@ -174,11 +270,24 @@ function CardForm({ card, selfId, dependents, onFail, onDone, onClose }: FormPro
   }, [hmoId]);
 
   const planList = plans.hmoId === hmoId ? plans.list : [];
+  const submissionId = card ? (card.hmo ? '' : card.submission?.id ?? '') : submitted?.id ?? '';
+  // The server takes a principal's card only under the same HMO (or the same submission).
+  const principalCards = cards.filter((c) => c.id !== card?.id && (submissionId ? !c.hmo && c.submission?.id === submissionId : Boolean(hmoId) && c.hmo?.id === hmoId));
+  const dependent = relationship !== '' && relationship !== 'SELF';
+  const principalId = dependent && principalCards.some((c) => c.id === principal) ? principal : '';
+
+  const chooseHmo = (id: string, name = '') => {
+    setHmoId(id);
+    setHmoName(name);
+    setSubmitted(null);
+    setPlan('');
+    setPrincipal('');
+  };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
     const missing: Record<string, string> = {};
-    if (!card && !hmoId) missing.hmo = 'Choose an HMO.';
+    if (!card && !hmoId && !submitted) missing.hmo = 'Choose an HMO, or send us its name if it is not listed.';
     if (!card && !number.trim()) missing.number = 'Enter the card number.';
     if (member.trim().length < 2) missing.member = 'Enter the name on the card.';
     setErrors(missing);
@@ -192,13 +301,21 @@ function CardForm({ card, selfId, dependents, onFail, onDone, onClose }: FormPro
           ...(number.trim() ? { membership_number: number.trim() } : {}),
           ...(member.trim() !== card.member_name ? { member_name: member.trim() } : {}),
           ...(plan !== (card.plan?.id ?? '') ? { hmo_plan_id: plan || null } : {}),
+          ...(relationship !== (card.relationship_to_principal ?? '') ? { relationship_to_principal: (relationship || null) as Relationship | null } : {}),
+          ...(principalId !== (card.principal_member_id ?? '') ? { principal_member_id: principalId || null } : {}),
           ...(from !== (card.valid_from ?? '') ? { valid_from: from || null } : {}),
           ...(until !== (card.valid_until ?? '') ? { valid_until: until || null } : {}),
         };
         if (Object.keys(body).length) await patch('/patients/me/hmo-memberships/{id}', body, { params: { id: card.id } });
         await onDone('The card was saved.');
       } else {
-        const body = { patient_profile_id: patient, hmo_id: hmoId, membership_number: number.trim(), member_name: member.trim(), hmo_plan_id: plan || null, valid_from: from || null, valid_until: until || null };
+        const body = {
+          patient_profile_id: patient,
+          ...(submitted ? { hmo_submission_id: submitted.id } : { hmo_id: hmoId }),
+          membership_number: number.trim(), member_name: member.trim(), hmo_plan_id: plan || null,
+          relationship_to_principal: (relationship || null) as Relationship | null, principal_member_id: principalId || null,
+          valid_from: from || null, valid_until: until || null,
+        };
         await post('/patients/me/hmo-memberships', body, { idempotencyKey: key.keyFor(JSON.stringify(body)) });
         key.settle();
         await onDone('The card was saved.');
@@ -222,7 +339,13 @@ function CardForm({ card, selfId, dependents, onFail, onDone, onClose }: FormPro
             <option value={selfId}>Myself</option>
             {dependents.map((d) => <option key={d.id} value={d.id}>{d.first_name} {d.last_name}</option>)}
           </SelectField>
-          <HmoPicker apiUrl={API_URL} value={hmoId} emptyLabel="Choose an HMO" error={errors.hmo} onChange={(id) => { setHmoId(id); setPlan(''); }} />
+          <HmoPicker apiUrl={API_URL} value={hmoId} valueName={hmoName} emptyLabel="Choose an HMO" error={errors.hmo} onChange={(id) => chooseHmo(id)} />
+          <UnlistedHmo
+            submitted={submitted}
+            onFail={onFail}
+            onListed={chooseHmo}
+            onSubmitted={(s) => { chooseHmo(''); setSubmitted(s); setErrors({}); }}
+          />
         </>
       )}
       {planList.length > 0 ? (
@@ -233,6 +356,16 @@ function CardForm({ card, selfId, dependents, onFail, onDone, onClose }: FormPro
       ) : null}
       <TextField label={card ? 'New card number (leave blank to keep it)' : 'Card number'} value={number} maxLength={80} autoComplete="off" autoFocus={Boolean(card)} error={errors.number} onChange={(e) => setNumber(e.target.value)} />
       <TextField label="Name on the card" value={member} maxLength={200} autoComplete="off" error={errors.member} onChange={(e) => setMember(e.target.value)} />
+      <SelectField label="Relationship to the principal member (optional)" value={relationship} error={errors.relationship} onChange={(e) => setRelationship(e.target.value)}>
+        <option value="">Not sure</option>
+        {Object.entries(RELATIONSHIPS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </SelectField>
+      {dependent && principalCards.length > 0 ? (
+        <SelectField label="Principal member’s saved card (optional)" value={principalId} error={errors.principal} onChange={(e) => setPrincipal(e.target.value)}>
+          <option value="">Not saved here</option>
+          {principalCards.map((c) => <option key={c.id} value={c.id}>{c.member_name} · {cardLabel(c)}</option>)}
+        </SelectField>
+      ) : null}
       <TextField label="Valid from (optional)" type="date" value={from} error={errors.from} onChange={(e) => setFrom(e.target.value)} />
       <TextField label="Valid until (optional)" type="date" value={until} error={errors.until} onChange={(e) => setUntil(e.target.value)} />
       <div className="actions">

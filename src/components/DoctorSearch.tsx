@@ -361,7 +361,7 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
               <option value="next_available">Soonest open time</option>
             </select>
           </label>
-          <HmoPicker apiUrl={apiUrl} name="hmo" value={hmo} emptyLabel="Any HMO" onChange={(id, label) => { setHmo(id); setHmoName(label); }} />
+          <HmoPicker apiUrl={apiUrl} name="hmo" value={hmo} emptyLabel="Any HMO" onChange={(id, label) => { setHmo(id); setHmoName(label); }} onName={setHmoName} />
           {specialty && sub ? <input type="hidden" name="subspecialty" value={sub.id} /> : null}
           <button className="button" type="submit">Search</button>
         </div>

@@ -13,9 +13,13 @@ type Props = {
   emptyLabel: string;
   name?: string;
   error?: string;
+  /** The name of `value`, when the caller already knows it. */
+  valueName?: string;
+  /** Called when the list shows the name of `value` (a page opened from a link knows only the id). */
+  onName?: (name: string) => void;
 };
 
-export function HmoPicker({ apiUrl, value, onChange, emptyLabel, name, error }: Props) {
+export function HmoPicker({ apiUrl, value, onChange, emptyLabel, name, error, valueName, onName }: Props) {
   const [text, setText] = useState('');
   const q = useDebouncedValue(text.trim());
   const [list, setList] = useState<HmoSuggestion[] | 'loading' | 'error'>('loading');
@@ -32,7 +36,15 @@ export function HmoPicker({ apiUrl, value, onChange, emptyLabel, name, error }: 
   }, [apiUrl, q, retry]);
 
   const found = Array.isArray(list) ? list : [];
-  const options = value && !found.some((h) => h.id === value) ? [chosen?.id === value ? chosen : { id: value, name: 'Chosen HMO', organization_type: '' }, ...found] : found;
+  const listed = found.find((h) => h.id === value);
+  // Keep the name once seen: a later search may not include it.
+  if (listed && chosen?.id !== listed.id) setChosen(listed);
+  const options = value && !listed ? [chosen?.id === value ? chosen : { id: value, name: valueName || 'Chosen HMO', organization_type: '' }, ...found] : found;
+
+  const listedName = listed?.name;
+  useEffect(() => {
+    if (listedName) onName?.(listedName);
+  }, [listedName, onName]);
 
   return (
     <>

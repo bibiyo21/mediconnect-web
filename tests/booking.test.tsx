@@ -559,10 +559,9 @@ describe('a proposed new time', () => {
 
   it('words the free-cancel rule without promising money', () => {
     const now = new Date('2026-12-09T00:00:00Z');
-    expect(freeCancelAfterAccept(null)).toBe('This appointment has no fee.');
     expect(freeCancelAfterAccept('2026-12-10T01:00:00Z', 'Asia/Manila', now)).toMatch(/free cancellation applies until Thu, Dec 10, 2026, 9:00 AM/);
     expect(freeCancelAfterAccept('2026-12-08T01:00:00Z', 'Asia/Manila', now)).toMatch(/cannot cancel for free.*ended on/);
-    for (const until of [null, '2026-12-10T01:00:00Z', '2026-12-08T01:00:00Z']) expect(freeCancelAfterAccept(until, undefined, now)).not.toMatch(/refund|money/i);
+    for (const until of ['2026-12-10T01:00:00Z', '2026-12-08T01:00:00Z']) expect(freeCancelAfterAccept(until, undefined, now)).not.toMatch(/refund|money/i);
   });
 
   it('shows the new time, the deadline and the free-cancel time', async () => {
@@ -727,7 +726,7 @@ describe('a proposed new time', () => {
   });
 
   it('says a free appointment has no fee', async () => {
-    routes[read] = [ok({ ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: null } })];
+    routes[read] = [ok({ ...offered, fee: { amount: 0, currency: 'PHP' }, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: null } })];
     view();
     expect(await screen.findByText('This appointment has no fee.')).toBeTruthy();
   });

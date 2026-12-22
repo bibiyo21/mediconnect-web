@@ -186,7 +186,7 @@ export function AppointmentView({ id }: { id: string }) {
         {/* refund_eligibility is what the policy allows, not money returned; PaymentPanel shows real refunds. */}
       </dl>
 
-      {a.coverage ? <CoveragePanel appointment={a} coverage={a.coverage} onChanged={load} /> : null}
+      {a.coverage ? <CoveragePanel key={`${a.coverage.id}:${a.starts_at}`} appointment={a} coverage={a.coverage} onChanged={load} /> : null}
 
       {a.payer_type === 'SELF_PAY' && a.fee.amount > 0 ? <PaymentPanel appointment={a} onChanged={load} /> : null}
 

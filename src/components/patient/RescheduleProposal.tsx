@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
 import { formatWhen, freeCancelAfterAccept, inDoubt, keepsKey, useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
-import { MOVE_REOPENS } from '@/lib/hmo';
+import { moveNote } from '@/lib/hmo';
 import { useSession } from '@/lib/session';
 
 type Answer = 'accept' | 'decline';
@@ -30,6 +30,12 @@ const REFUSALS: Record<string, string> = {
   reschedule_started: 'This appointment has already started, so it cannot be moved. Contact the clinic.',
   reschedule_price_differs: 'The fee for this service has changed, so this time cannot be accepted. Contact the clinic.',
 };
+
+/** No cancellation-fee line for an HMO visit with a fee: the server sends no time, and it is not "free". */
+function cancelRule(a: AppointmentDetail, until: string | null): string {
+  if (a.fee.amount === 0) return 'This appointment has no fee.';
+  return a.payer_type === 'HMO' || !until ? '' : freeCancelAfterAccept(until, a.timezone);
+}
 
 type Props = {
   appointment: AppointmentDetail;
@@ -59,7 +65,7 @@ export function RescheduleProposal({ appointment: a, onRead, onAnswering, onDone
 
   const proposal = a.reschedule_proposal;
   if (!proposal) return null;
-  const rule = freeCancelAfterAccept(proposal.free_cancel_until_if_accepted, a.timezone);
+  const rule = cancelRule(a, proposal.free_cancel_until_if_accepted);
 
   const open = (next: Answer | null) => {
     setStep(next);
@@ -103,7 +109,7 @@ export function RescheduleProposal({ appointment: a, onRead, onAnswering, onDone
     }
     if (stillAcceptable(fresh)) {
       onRead(fresh);
-      if (freeCancelAfterAccept(fresh.reschedule_proposal!.free_cancel_until_if_accepted, fresh.timezone) === rule) return true;
+      if (cancelRule(fresh, fresh.reschedule_proposal!.free_cancel_until_if_accepted) === rule) return true;
       setMessage(RULE_CHANGED);
       return false;
     }
@@ -177,8 +183,8 @@ export function RescheduleProposal({ appointment: a, onRead, onAnswering, onDone
         <p>The proposed time will be released. Your appointment stays as it is.</p>
       ) : (
         <>
-          <p>{rule}</p>
-          {a.payer_type === 'HMO' ? <p className="muted small">{MOVE_REOPENS}</p> : null}
+          {rule ? <p>{rule}</p> : null}
+          {a.payer_type === 'HMO' ? <p className="muted small">{moveNote(Boolean(a.coverage?.self_pay_consented))}</p> : null}
           <p className="muted small">Your appointment does not move unless you accept. If you do not answer in time, it stays as it is.</p>
         </>
       )}

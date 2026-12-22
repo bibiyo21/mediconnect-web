@@ -4,8 +4,9 @@
 import Link from 'next/link';
 import { useCallback, useState } from 'react';
 import { Button, Notice, SelectField } from '@/components/ui';
-import { get, userMessage } from '@/lib/api';
-import { cardBlocked, cardLabel, COVERAGE_PENDING, type Membership } from '@/lib/hmo';
+import { ApiError, get, userMessage } from '@/lib/api';
+import { cardBlocked, cardLabel, COVERAGE_BEFORE_BOOKING, type Membership } from '@/lib/hmo';
+import { useSession } from '@/lib/session';
 
 type Props = {
   /** '' for the signed-in patient. */
@@ -20,6 +21,7 @@ type Props = {
 };
 
 export function HmoChoice({ dependentId, date, payer, cardId, disabled, onPayer, onCard }: Props) {
+  const { refresh } = useSession();
   const [cards, setCards] = useState<Membership[] | 'idle' | 'loading' | { error: string }>('idle');
 
   const load = useCallback(async () => {
@@ -28,9 +30,10 @@ export function HmoChoice({ dependentId, date, payer, cardId, disabled, onPayer,
       const patientId = dependentId || (await get('/patients/me')).id;
       setCards(await get('/patients/me/hmo-memberships', { query: { patient_profile_id: patientId, per_page: '100' } }));
     } catch (error) {
+      if (error instanceof ApiError && error.status === 401) void refresh();
       setCards({ error: userMessage(error) });
     }
-  }, [dependentId]);
+  }, [dependentId, refresh]);
 
   const list = Array.isArray(cards) ? cards : [];
   const usable = list.filter((c) => !cardBlocked(c, date));
@@ -71,7 +74,7 @@ export function HmoChoice({ dependentId, date, payer, cardId, disabled, onPayer,
               <Button type="button" variant="secondary" onClick={() => { onCard(''); void load(); }}>Check my cards again</Button>
             </>
           ) : null}
-          <p className="notice notice--warning" role="note">{COVERAGE_PENDING} Booking is refused if the doctor or clinic is not confirmed for that HMO.</p>
+          <p className="notice notice--warning" role="note">{COVERAGE_BEFORE_BOOKING} Booking is refused if the doctor or clinic is not confirmed for that HMO.</p>
         </>
       ) : null}
     </fieldset>

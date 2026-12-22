@@ -283,7 +283,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   return (
     <section className="detail-section wrap" aria-labelledby="times">
       <h2 id="times">Choose a time</h2>
-      <p className="muted small">In-person visits only; online consultations cannot be booked yet. Times are in Philippine time and can change until you hold one. A service with a fee is confirmed only after payment, and online payment may not work yet.</p>
+      <p className="muted small">In-person visits only; online consultations cannot be booked yet. Times are in Philippine time and can change until you hold one. A self-pay service with a fee is confirmed only after payment, and online payment may not work yet.</p>
       {message ? <Notice tone="error">{message}</Notice> : null}
       {message?.includes('My appointments') ? <p><Link href="/account/appointments">My appointments</Link></p> : null}
       {slots === 'loading' ? <p role="status" className="muted">Loading times…</p> : null}

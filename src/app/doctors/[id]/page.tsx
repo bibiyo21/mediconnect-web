@@ -119,7 +119,7 @@ async function AcceptedHmos({ doctorId, locations }: { doctorId: string; locatio
           {[...byHmo].map(([hmoId, h]) => <li key={hmoId}><strong>{h.name}:</strong> {h.places.join('; ')}</li>)}
         </ul>
       )}
-      <p className="muted small">This is not a promise of coverage. The clinic confirms your coverage for each visit.</p>
+      <p className="muted small">This is not a promise of coverage. The clinic confirms your coverage for each visit. Some clinics may not be able to take a listed HMO yet.</p>
     </section>
   );
 }

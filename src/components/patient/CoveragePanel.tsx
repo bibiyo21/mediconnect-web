@@ -5,8 +5,15 @@ import { useState, type FormEvent } from 'react';
 import { Button, Notice, useFocusFirstError } from '@/components/ui';
 import { ApiError, post, userMessage } from '@/lib/api';
 import { formatFee, inDoubt, useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
-import { COVERAGE_TEXT, offersSelfPay, type Coverage } from '@/lib/hmo';
+import { COVERAGE_TEXT, isLive, nextSteps, offersSelfPay, type Coverage } from '@/lib/hmo';
 import { useSession } from '@/lib/session';
+
+/** The server's refusals, reworded: its own text can read as if the visit were lost. */
+const REFUSALS: Record<string, string> = {
+  coverage_closed: 'This coverage check can no longer be changed here. Check what is shown now, or contact the clinic.',
+  coverage_not_failed: 'The clinic’s answer changed, so your agreement was not saved. Check what is shown now.',
+  fee_changed: 'The fee changed, so nothing was saved. Check the fee shown and confirm again.',
+};
 
 type Props = { appointment: AppointmentDetail; coverage: Coverage; onChanged: () => Promise<void> };
 
@@ -19,8 +26,8 @@ export function CoveragePanel({ appointment: a, coverage, onChanged }: Props) {
   const form = useFocusFirstError(errors);
   const key = useIdempotencyKey();
   const words = COVERAGE_TEXT[coverage.status];
-  // The wording below says the visit is booked, so it is only for a visit that still is.
-  const booked = ['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS'].includes(a.status);
+  const canPay = offersSelfPay(coverage, a.status, a.fee.amount);
+  const agreement = coverage.self_pay_consented ? `You agreed to pay ${formatFee(a.fee)} yourself.` : null;
 
   const consent = async (event: FormEvent) => {
     event.preventDefault();
@@ -32,12 +39,13 @@ export function CoveragePanel({ appointment: a, coverage, onChanged }: Props) {
     try {
       await post('/hmos/coverage-checks/{id}/self-pay-consent', body, { params: { id: coverage.id }, idempotencyKey: key.keyFor(`${coverage.id}:${a.fee.amount}`) });
       key.settle();
+      setAgreed(false);
       setMessage({ tone: 'success', text: 'You agreed to pay the fee yourself.' });
       await onChanged();
     } catch (error) {
       key.settle(error);
       if (error instanceof ApiError && error.status === 401) void refresh();
-      setMessage({ tone: 'error', text: inDoubt(error) ? 'We do not know whether your answer was saved. Try again; it will not be saved twice.' : userMessage(error) });
+      setMessage({ tone: 'error', text: inDoubt(error) ? 'We do not know whether your answer was saved. Try again; it will not be saved twice.' : (error instanceof ApiError && error.reasonCode && REFUSALS[error.reasonCode]) || userMessage(error) });
       if (error instanceof ApiError && error.status === 409) {
         setAgreed(false);
         await onChanged();
@@ -50,18 +58,21 @@ export function CoveragePanel({ appointment: a, coverage, onChanged }: Props) {
   return (
     <section className="detail-section" aria-labelledby="coverage">
       <h2 id="coverage">HMO coverage: {words.label}</h2>
-      {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
-      {!booked ? (
+      {/* A success notice goes once the server clears the agreement (a move reopens the check). */}
+      {message && (message.tone === 'error' || coverage.self_pay_consented) ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+      {['CANCELLED', 'EXPIRED', 'NO_SHOW'].includes(a.status) ? (
         <p>This visit is not booked any more. Contact the clinic about anything still open.</p>
-      ) : coverage.self_pay_consented ? (
-        <p>You agreed to pay {formatFee(a.fee)} yourself. Your visit is still booked. Pay at the clinic.</p>
+      ) : a.status === 'COMPLETED' ? (
+        <p>This visit is over. {agreement ?? 'Contact the clinic about anything still open.'}</p>
+      ) : agreement ? (
+        <p>{agreement} Your visit is still booked. Pay at the clinic.</p>
       ) : (
         <>
-          <p>{words.text}</p>
+          <p>{words.text}{isLive(a.status) ? nextSteps(coverage, canPay, a.allowed_actions.includes('cancel')) : ''}</p>
           {coverage.loa_required && (coverage.status === 'PENDING' || coverage.status === 'VERIFIED') ? <p>Your HMO needs an approval letter (LOA) for this visit. Ask the clinic about it.</p> : null}
         </>
       )}
-      {offersSelfPay(coverage, a.status) ? (
+      {canPay ? (
         <form ref={form} className="booking" onSubmit={(e) => void consent(e)} noValidate>
           <label className="checkbox">
             <input type="checkbox" checked={agreed} aria-invalid={errors.consent ? true : undefined} aria-describedby={errors.consent ? 'consent-error' : undefined} onChange={(e) => setAgreed(e.target.checked)} />

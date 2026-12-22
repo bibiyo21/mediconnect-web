@@ -54,9 +54,8 @@ export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, n
     : `${base} The reservation ended at ${at}, so the time is being released. Book again, or contact the clinic.`;
 }
 
-/** The free-cancel rule that would apply after accepting a proposed time (D-22b). Null: a free appointment. Says nothing about money returned. */
-export function freeCancelAfterAccept(until: string | null, timeZone?: string, now: Date = new Date()): string {
-  if (!until) return 'This appointment has no fee.';
+/** The free-cancel rule that would apply after accepting a proposed time (D-22b). Says nothing about money returned. */
+export function freeCancelAfterAccept(until: string, timeZone?: string, now: Date = new Date()): string {
   const at = formatWhen(until, timeZone);
   return Date.parse(until) > now.getTime()
     ? `If you accept, free cancellation applies until ${at}.`

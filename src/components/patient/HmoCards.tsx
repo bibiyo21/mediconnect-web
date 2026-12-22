@@ -22,6 +22,8 @@ export function HmoCards() {
   const [removing, setRemoving] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // The card whose removal was called off: focus goes back to its Remove button.
+  const [kept, setKept] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
   const fail = useCallback((error: unknown) => {
@@ -61,7 +63,8 @@ export function HmoCards() {
 
   const whose = (id: string) => {
     const d = data.dependents.find((x) => x.id === id);
-    return d ? `${d.first_name} ${d.last_name}` : 'Myself';
+    if (d) return `${d.first_name} ${d.last_name}`;
+    return id === data.selfId ? 'Myself' : 'a dependent';
   };
 
   const done = async (text: string) => {
@@ -115,17 +118,17 @@ export function HmoCards() {
             {c.valid_until ? <p className="muted small">{c.expired ? 'Expired on' : 'Valid until'} {c.valid_until}</p> : null}
             {c.submission?.pending_review ? <p className="notice notice--warning" role="note">This HMO is being reviewed, so the card cannot be used to book yet.</p> : null}
             {removing === c.id ? (
-              <div role="group" aria-label={`Remove ${cardLabel(c)}`}>
-                <p>Remove this card? Past bookings keep their record of it.</p>
+              <div role="group" aria-labelledby={`remove-${c.id}`}>
+                <p id={`remove-${c.id}`}>Remove this card<span className="sr-only">, {cardLabel(c)}</span>? Past bookings keep their record of it. If an upcoming visit uses this card, the clinic cannot confirm its coverage and you cannot move that visit.</p>
                 <div className="actions">
                   <Button loading={busy} onClick={() => void remove(c)} autoFocus>{busy ? 'Removing…' : 'Yes, remove it'}</Button>
-                  <Button variant="secondary" disabled={busy} onClick={() => setRemoving(null)}>Keep it</Button>
+                  <Button variant="secondary" disabled={busy} onClick={() => { setKept(c.id); setRemoving(null); }}>Keep it</Button>
                 </div>
               </div>
             ) : (
               <div className="actions">
-                <Button variant="secondary" aria-label={`Edit ${cardLabel(c)}`} onClick={() => { setEditing(c); setMessage(null); }}>Edit</Button>
-                <Button variant="secondary" aria-label={`Remove ${cardLabel(c)}`} onClick={() => { setRemoving(c.id); setMessage(null); }}>Remove</Button>
+                <Button variant="secondary" onClick={() => { setEditing(c); setMessage(null); }}>Edit<span className="sr-only"> {cardLabel(c)}</span></Button>
+                <Button variant="secondary" autoFocus={kept === c.id} onClick={() => { setKept(null); setRemoving(c.id); setMessage(null); }}>Remove<span className="sr-only"> {cardLabel(c)}</span></Button>
               </div>
             )}
           </li>

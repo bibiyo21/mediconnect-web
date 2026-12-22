@@ -58,11 +58,14 @@ const inSession = (node: React.ReactNode) => render(<SessionProvider>{node}</Ses
 
 describe('HMO helpers', () => {
   it('offers paying yourself only after a failed check on a visit that is still on', () => {
-    expect(offersSelfPay({ ...coverage, status: 'REJECTED' }, 'CONFIRMED')).toBe(true);
-    expect(offersSelfPay({ ...coverage, status: 'UNAVAILABLE' }, 'CHECKED_IN')).toBe(true);
-    expect(offersSelfPay(coverage, 'CONFIRMED')).toBe(false);
-    expect(offersSelfPay({ ...coverage, status: 'REJECTED' }, 'CANCELLED')).toBe(false);
-    expect(offersSelfPay({ ...coverage, status: 'REJECTED', self_pay_consented: true }, 'CONFIRMED')).toBe(false);
+    expect(offersSelfPay({ ...coverage, status: 'REJECTED' }, 'CONFIRMED', 70000)).toBe(true);
+    expect(offersSelfPay({ ...coverage, status: 'UNAVAILABLE' }, 'CHECKED_IN', 70000)).toBe(true);
+    expect(offersSelfPay(coverage, 'CONFIRMED', 70000)).toBe(false);
+    expect(offersSelfPay({ ...coverage, status: 'REJECTED' }, 'CANCELLED', 70000)).toBe(false);
+    expect(offersSelfPay({ ...coverage, status: 'REJECTED', self_pay_consented: true }, 'CONFIRMED', 70000)).toBe(false);
+    expect(offersSelfPay({ ...coverage, status: 'REJECTED' }, 'IN_PROGRESS', 70000)).toBe(true);
+    expect(offersSelfPay({ ...coverage, status: 'REJECTED' }, 'INTERRUPTED', 70000)).toBe(true);
+    expect(offersSelfPay({ ...coverage, status: 'REJECTED' }, 'CONFIRMED', 0)).toBe(false);
   });
 
   it('never words an unanswered or failed check as confirmed', () => {
@@ -91,6 +94,8 @@ describe('booking with an HMO', () => {
     const select = await screen.findByRole('combobox', { name: 'HMO card' });
     expect(screen.getByRole('button', { name: 'Book this time' })).toHaveProperty('disabled', true);
     expect(screen.queryByRole('option', { name: /9999/ })).toBeNull();
+    // M-1: nothing is booked yet, so nothing may say it is.
+    expect(document.body.textContent).not.toContain('Your visit is confirmed');
     expect(screen.getByText(/9999 cannot be used: it has expired/)).toBeTruthy();
     fireEvent.change(select, { target: { value: 'card1' } });
     await press('Book this time');
@@ -101,6 +106,45 @@ describe('booking with an HMO', () => {
 });
 
 describe('coverage on the appointment', () => {
+  it('words a proposed time on an HMO visit with a fee without calling it free (M-2)', async () => {
+    const reschedule_proposal = { id: 'rp1', proposed_by: 'CLINIC', starts_at: soon, ends_at: soon, expires_at: soon, free_cancel_until_if_accepted: null };
+    routes['GET /appointments/a1'] = ok({ ...appointment, reschedule_proposal, allowed_actions: ['accept_reschedule', 'decline_reschedule'] });
+    inSession(<AppointmentView id="a1" />);
+    await screen.findByRole('heading', { name: 'The clinic proposed a new time' });
+    expect(screen.getByText(/check your HMO coverage again/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain('no fee');
+  });
+
+  it('drops the old agreement and tick once a move reopens the check (M-3)', async () => {
+    const rejected = { ...coverage, status: 'REJECTED' as const };
+    routes['GET /appointments/a1'] = ok({ ...appointment, coverage: rejected });
+    routes['POST /hmos/coverage-checks/cov1/self-pay-consent'] = ok({ appointment_id: 'a1' });
+    inSession(<AppointmentView id="a1" />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: /I agree to pay/ }));
+    routes['GET /appointments/a1'] = ok({ ...appointment, coverage: { ...rejected, self_pay_consented: true } });
+    await press('Pay the fee myself');
+    await screen.findByText('You agreed to pay the fee yourself.');
+    // The visit moves: the consent is cleared, then the clinic rejects again. Opening Cancel rereads the visit.
+    routes['GET /appointments/a1'] = ok({ ...appointment, starts_at: new Date(Date.parse(soon) + 3600_000).toISOString(), coverage: rejected });
+    await press('Cancel appointment');
+    expect(await screen.findByRole('checkbox', { name: /I agree to pay/ })).toHaveProperty('checked', false);
+    expect(screen.queryByText('You agreed to pay the fee yourself.')).toBeNull();
+  });
+
+  it('keeps the agreement on a completed visit, and rewords a refused consent', async () => {
+    routes['GET /appointments/a1'] = ok({ ...appointment, status: 'COMPLETED', allowed_actions: [], coverage: { ...coverage, status: 'REJECTED', self_pay_consented: true } });
+    inSession(<AppointmentView id="a1" />);
+    await screen.findByText(/This visit is over. You agreed to pay ₱700.00 yourself./);
+    cleanup();
+    routes['GET /appointments/a1'] = ok({ ...appointment, coverage: { ...coverage, status: 'REJECTED' } });
+    routes['POST /hmos/coverage-checks/cov1/self-pay-consent'] = [409, { success: false, code: 'INVALID_STATE_TRANSITION', message: 'Please book again.', reason_code: 'coverage_closed', errors: {} }];
+    inSession(<AppointmentView id="a1" />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: /I agree to pay/ }));
+    await press('Pay the fee myself');
+    await screen.findByText(/can no longer be changed here/);
+    expect(document.body.textContent).not.toContain('book again');
+  });
+
   it('asks for consent before the patient takes on the fee', async () => {
     routes['GET /appointments/a1'] = ok({ ...appointment, coverage: { ...coverage, status: 'REJECTED' } });
     routes['POST /hmos/coverage-checks/cov1/self-pay-consent'] = ok({ appointment_id: 'a1' });
@@ -146,6 +190,15 @@ describe('HMO cards', () => {
     await press('Save card');
     await screen.findByText('The card was saved.');
     expect(sent('POST /patients/me/hmo-memberships')[0].body).toMatchObject({ patient_profile_id: 'p1', hmo_id: HMO, membership_number: 'AB12-4321', member_name: 'Juan Testpatient' });
+  });
+
+  it('puts no card name or number in attributes, which error reports copy from clicks', async () => {
+    inSession(<HmoCards />);
+    await press(/^Remove/);
+    const attributes = [...document.querySelectorAll('*')].flatMap((el) => ['aria-label', 'title', 'name', 'alt'].map((n) => el.getAttribute(n) ?? ''));
+    expect(attributes.filter((v) => /4321|Test HMO/.test(v))).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Keep it' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Remove/ }));
   });
 
   it('sends only what changed, and removes after a second press', async () => {

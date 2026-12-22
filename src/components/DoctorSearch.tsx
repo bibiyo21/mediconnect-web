@@ -376,7 +376,7 @@ export function DoctorSearch({ apiUrl, specialties, initialFilters, initialPage,
 
       {hmo ? (
         <p className="search-chip">
-          <span>Doctors listed as accepting {hmoName || 'the chosen HMO'}. This is not a promise of coverage.</span>
+          <span>Doctors listed as accepting {hmoName || 'the chosen HMO'}. This is not a promise of coverage, and some clinics may not be able to take it yet.</span>
           <button type="button" className="button button--secondary" onClick={() => { setHmo(''); setHmoName(''); }}>Remove HMO filter</button>
         </p>
       ) : null}

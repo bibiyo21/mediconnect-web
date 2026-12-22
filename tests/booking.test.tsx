@@ -33,6 +33,7 @@ beforeEach(() => {
   routes = {
     'GET /auth/me': [ok({ id: 'u1' })],
     [`GET /doctors/${DOCTOR}/availability`]: [ok([slot])],
+    'GET /appointments': [ok([])],
     'GET /patients/me/dependents': [ok([{ id: 'dep1', first_name: 'Mia', last_name: 'Testpatient' }])],
     'POST /availability/holds': [ok({ reservation_id: 'r1', slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, expires_at: appointment.hold_expires_at }, 201)],
   };
@@ -817,5 +818,59 @@ describe('booking confirmation payment link', () => {
     expect(await screen.findByText(/Online payment is not available right now/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Go to payment' })).toBeNull();
     expect(screen.getByRole('link', { name: 'View this appointment' })).toBeTruthy();
+  });
+});
+
+describe('booking: what the patient already holds (gate fixes m-4, m-6, n-2)', () => {
+  const upcoming = { ...appointment, status: 'CONFIRMED' };
+
+  it('lists the upcoming visit again after the session ended during an unanswered booking', async () => {
+    routes['POST /appointments'] = ['network', refuse(401, 'UNAUTHENTICATED', 'Unauthenticated.')];
+    routes['GET /auth/me'] = [ok({ id: 'u1' }), refuse(401, 'UNAUTHENTICATED', 'Unauthenticated.')];
+    flow();
+    await press('Hold this time');
+    await press('Reserve this time');
+    await screen.findByText(/do not know whether your booking was made/);
+    await press('Reserve this time');
+    await screen.findByRole('link', { name: 'Sign in to continue' });
+
+    cleanup();
+    routes['GET /auth/me'] = [ok({ id: 'u1' })];
+    routes['GET /appointments'] = [ok([{ ...upcoming, id: 'other', doctor: { id: 'someone-else', display_name: 'Dr. Other' } }, upcoming])];
+    flow();
+    expect(await screen.findByText(/You already have a booking with this doctor/)).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: /Philippine time/ }).map((l) => l.getAttribute('href'))).toEqual([`/account/appointments/${APPOINTMENT}`]);
+  });
+
+  it('says so when the upcoming visits cannot be checked', async () => {
+    routes['GET /appointments'] = [refuse(500, 'SERVER_ERROR', 'x'), ok([upcoming])];
+    flow();
+    await press('Check my visits again');
+    expect(await screen.findByText(/You already have a booking with this doctor/)).toBeTruthy();
+  });
+
+  it('moves focus to the times after a release and shows it as good news', async () => {
+    routes['DELETE /availability/holds/r1'] = [ok(null)];
+    flow();
+    await press('Hold this time');
+    await press('Choose another time');
+    const message = await screen.findByText('The time was released.');
+    expect(message.className).toContain('notice--success');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Choose a time' })));
+  });
+
+  it('reads the cards again after a card is refused as not on the register', async () => {
+    const card = { id: 'card1', patient_profile_id: 'p1', hmo: { id: 'h1', name: 'Example Health', listed: true }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: 'Juan', valid_from: null, valid_until: null, expired: false };
+    routes['GET /patients/me'] = [ok({ id: 'p1' })];
+    routes['GET /patients/me/hmo-memberships'] = [ok([card]), ok([{ ...card, hmo: { ...card.hmo, regulator_not_listed: true } }])];
+    routes['POST /appointments'] = [refuse(422, 'VALIDATION_FAILED', 'x', 'hmo_not_on_register')];
+    flow();
+    await press('Hold this time');
+    fireEvent.click(await screen.findByRole('radio', { name: 'Use an HMO card' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: 'HMO card' }), { target: { value: 'card1' } });
+    await press('Book this time');
+    expect(await screen.findByText(/cannot be used: the official regulator does not list this HMO/)).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'HMO card' })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Book this time' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

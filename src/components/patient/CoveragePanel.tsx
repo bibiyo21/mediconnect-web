@@ -58,7 +58,7 @@ export function CoveragePanel({ appointment: a, coverage, onChanged }: Props) {
   return (
     <section className="detail-section" aria-labelledby="coverage">
       <h2 id="coverage">HMO coverage: {words.label}</h2>
-      {/* A success notice goes once the server clears the agreement (a move reopens the check). */}
+      {/* A success notice goes if the server no longer reports the agreement. A move keeps it. */}
       {message && (message.tone === 'error' || coverage.self_pay_consented) ? <Notice tone={message.tone}>{message.text}</Notice> : null}
       {['CANCELLED', 'EXPIRED', 'NO_SHOW'].includes(a.status) ? (
         <p>This visit is not booked any more. Contact the clinic about anything still open.</p>

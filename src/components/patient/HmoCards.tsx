@@ -125,7 +125,7 @@ export function HmoCards() {
             ) : null}
             {removing === c.id ? (
               <div role="group" aria-labelledby={`remove-${c.id}`}>
-                <p id={`remove-${c.id}`}>Remove this card<span className="sr-only">, {cardLabel(c)}</span>? Past bookings keep their record of it. If an upcoming visit uses this card, the clinic cannot confirm its coverage including after you move that visit.</p>
+                <p id={`remove-${c.id}`}>Remove this card<span className="sr-only">, {cardLabel(c)}</span>? Past bookings keep their record of it. If an upcoming visit uses this card, the clinic cannot confirm its coverage, even if you move the visit.</p>
                 <div className="actions">
                   <Button loading={busy} onClick={() => void remove(c)} autoFocus>{busy ? 'Removing…' : 'Yes, remove it'}</Button>
                   <Button variant="secondary" disabled={busy} onClick={() => { setKept(c.id); setRemoving(null); }}>Keep it</Button>

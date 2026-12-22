@@ -2,7 +2,7 @@
 
 /** How the visit is paid. HMO needs a saved card of the patient the time is held for. */
 import Link from 'next/link';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, get, userMessage } from '@/lib/api';
 import { cardBlocked, cardLabel, COVERAGE_BEFORE_BOOKING, type Membership } from '@/lib/hmo';
@@ -16,11 +16,13 @@ type Props = {
   payer: 'SELF_PAY' | 'HMO';
   cardId: string;
   disabled: boolean;
+  /** Goes up when a booking was refused over the chosen card: the cards are read again. */
+  stale: number;
   onPayer: (payer: 'SELF_PAY' | 'HMO') => void;
   onCard: (id: string) => void;
 };
 
-export function HmoChoice({ dependentId, date, payer, cardId, disabled, onPayer, onCard }: Props) {
+export function HmoChoice({ dependentId, date, payer, cardId, disabled, stale, onPayer, onCard }: Props) {
   const { refresh } = useSession();
   const [cards, setCards] = useState<Membership[] | 'idle' | 'loading' | { error: string }>('idle');
 
@@ -34,6 +36,12 @@ export function HmoChoice({ dependentId, date, payer, cardId, disabled, onPayer,
       setCards({ error: userMessage(error) });
     }
   }, [dependentId, refresh]);
+
+  useEffect(() => {
+    // State is set after the requests resolve.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (stale) void load();
+  }, [stale, load]);
 
   const list = Array.isArray(cards) ? cards : [];
   const usable = list.filter((c) => !cardBlocked(c, date));

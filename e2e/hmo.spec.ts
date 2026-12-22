@@ -25,6 +25,17 @@ async function mockAccount(page: Page) {
   });
 }
 
+/** Opens the booking page and holds the one time listed. */
+async function mockBooking(page: Page) {
+  await page.route(/:3999\/api\/v1\/availability\/holds$/, (route) =>
+    route.fulfill({ status: 201, headers, json: { success: true, data: { reservation_id: 'r1', slot_id: 's1', starts_at: soon, ends_at: soon, expires_at: soon }, meta: {}, message: null } }));
+  await page.route(/:3999\/api\/v1\/doctors\/[^/]+\/availability/, (route) =>
+    route.fulfill({ status: 200, headers, json: { success: true, data: [{ slot_id: 's1', starts_at: soon, ends_at: soon, local_date: soon.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: null, doctor_service_id: 'sv1', service_name: LONG, consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' }], meta: {}, message: null } }));
+  await page.goto(`/book/${DOCTOR}`);
+  await page.getByRole('button', { name: /^\d{1,2}:\d{2}/ }).first().click();
+  await page.getByRole('button', { name: 'Hold this time' }).click();
+}
+
 async function check(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
@@ -37,6 +48,18 @@ test('an HMO the regulator does not list is shown with a warning and cannot be c
     route.fulfill({ status: 200, headers, json: { success: true, data: [{ id: 'card1', patient_profile_id: 'p1', hmo: { id: HMO, name: LONG, listed: true, regulator_not_listed: true }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: LONG, valid_from: null, valid_until: null, expired: false }], meta: {}, message: null } }));
   await page.goto('/account/hmo-cards');
   await expect(page.getByText('The official regulator does not list this HMO', { exact: false })).toBeVisible();
+  await check(page);
+});
+
+test('booking: a card whose HMO the regulator does not list is named and cannot be chosen', async ({ page }) => {
+  await mockAccount(page);
+  await page.route(/:3999\/api\/v1\/patients\/me\/hmo-memberships/, (route) =>
+    route.fulfill({ status: 200, headers, json: { success: true, data: [{ id: 'card1', patient_profile_id: 'p1', hmo: { id: HMO, name: LONG, listed: true, regulator_not_listed: true }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: LONG, valid_from: null, valid_until: null, expired: false }], meta: {}, message: null } }));
+  await mockBooking(page);
+  await page.getByRole('radio', { name: 'Use an HMO card' }).check();
+  await expect(page.getByText('cannot be used: the official regulator does not list', { exact: false })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'HMO card' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Book this time' })).toBeDisabled();
   await check(page);
 });
 
@@ -55,13 +78,7 @@ test('HMO cards: list, add form and labels', async ({ page }) => {
 
 test('booking: the HMO payment step', async ({ page }) => {
   await mockAccount(page);
-  await page.route(/:3999\/api\/v1\/availability\/holds$/, (route) =>
-    route.fulfill({ status: 201, headers, json: { success: true, data: { reservation_id: 'r1', slot_id: 's1', starts_at: soon, ends_at: soon, expires_at: soon }, meta: {}, message: null } }));
-  await page.route(/:3999\/api\/v1\/doctors\/[^/]+\/availability/, (route) =>
-    route.fulfill({ status: 200, headers, json: { success: true, data: [{ slot_id: 's1', starts_at: soon, ends_at: soon, local_date: soon.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: null, doctor_service_id: 'sv1', service_name: LONG, consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' }], meta: {}, message: null } }));
-  await page.goto(`/book/${DOCTOR}`);
-  await page.getByRole('button', { name: /^\d{1,2}:\d{2}/ }).first().click();
-  await page.getByRole('button', { name: 'Hold this time' }).click();
+  await mockBooking(page);
   await page.getByRole('radio', { name: 'Use an HMO card' }).check();
   await expect(page.getByRole('combobox', { name: 'HMO card' })).toBeVisible();
   await check(page);

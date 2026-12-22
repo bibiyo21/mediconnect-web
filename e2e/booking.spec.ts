@@ -318,3 +318,19 @@ test('the list marks an appointment with a proposed new time', async ({ page }) 
   await expect(page.getByRole('note').filter({ hasText: 'proposed a new time' })).toBeVisible({ timeout: 15_000 });
   await checkPage(page);
 });
+
+test('after a release the result is on screen, focus is on the times, and the visit held is listed', async ({ page }) => {
+  await mockApi(page, { signedIn: true, book: [[500, 'SERVER_ERROR', 'x']] });
+  await page.route(/:3999\/api\/v1\/availability\/holds\/r1$/, (route) =>
+    route.request().method() === 'OPTIONS' ? route.fallback() : route.fulfill({ status: 200, headers, json: { success: true, data: null, meta: {}, message: null } }));
+  await page.goto(`/book/${DOCTOR}?slot=${SLOT}`);
+  await page.getByRole('button', { name: 'Hold this time' }).click();
+  await page.getByRole('button', { name: 'Reserve this time' }).click();
+  // Beside the button that was pressed, so a phone shows it without scrolling.
+  await expect(page.getByText('We do not know whether your booking was made', { exact: false })).toBeInViewport();
+  await page.getByRole('button', { name: 'Choose another time' }).click();
+  await expect(page.getByText('did not book a visit', { exact: false })).toBeInViewport();
+  await expect(page.getByRole('heading', { name: 'Choose a time' })).toBeFocused();
+  await expect(page.getByText('You already have a booking with this doctor', { exact: false })).toBeVisible();
+  await checkPage(page);
+});

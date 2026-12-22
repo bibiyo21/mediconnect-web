@@ -7,6 +7,7 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ExistingVisits } from '@/components/patient/ExistingVisits';
 import { HmoChoice } from '@/components/patient/HmoChoice';
 import { SlotPicker } from '@/components/patient/SlotPicker';
 import { Button, Notice, SelectField } from '@/components/ui';
@@ -50,6 +51,12 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const [busy, setBusy] = useState(false);
   // An unanswered booking: it must be settled before the time can be called released.
   const [bookUnknown, setBookUnknown] = useState(false);
+  // The message on the list of times is good news ("released"), not an error.
+  const [released, setReleased] = useState(false);
+  const [staleCards, setStaleCards] = useState(0);
+  const timesHeading = useRef<HTMLHeadingElement>(null);
+  // Set when the patient is sent back to the times: the button they pressed is gone.
+  const backToTimes = useRef(false);
   const { holdUnknown, requestHold } = useHoldRequest();
   const bookKey = useIdempotencyKey();
   const stepHeading = useRef<HTMLHeadingElement>(null);
@@ -100,22 +107,29 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   // Move focus to the new step.
   useEffect(() => {
     if (hold || booked) stepHeading.current?.focus();
+    else if (backToTimes.current) {
+      backToTimes.current = false;
+      timesHeading.current?.focus();
+    }
   }, [hold, booked]);
 
   const choose = (id: string | null) => {
     setSlotId(id);
     setMessage(null);
+    setReleased(false);
     window.history.replaceState(null, '', id ? `?slot=${encodeURIComponent(id)}` : window.location.pathname);
   };
 
   /** The time is gone: say why and show what is open now. */
-  const startAgain = (why: string) => {
+  const startAgain = (why: string, good = false) => {
+    backToTimes.current = true;
     setHold(null);
     setPayer('SELF_PAY');
     setCardId('');
     setBookUnknown(false);
     choose(null);
     setMessage(why);
+    setReleased(good);
     setSlots('loading');
     void loadSlots();
   };
@@ -129,6 +143,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const holdTime = async (slot: AvailabilitySlot) => {
     setBusy(true);
     setMessage(null);
+    setReleased(false);
     try {
       setHold(await requestHold({ slot_id: slot.slot_id, ...(patientId ? { patient_profile_id: patientId } : {}) }));
     } catch (error) {
@@ -160,7 +175,10 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         startAgain(bookUnknown || why.includes('already used') ? `${why} ${CHECK_MINE}` : why);
       } else if (error instanceof ApiError && error.status === 422) {
         setBookUnknown(false);
-        if (error.reasonCode === 'hmo_not_on_register') setCardId('');
+        if (error.reasonCode === 'hmo_not_on_register') {
+          setCardId('');
+          setStaleCards((n) => n + 1);
+        }
         setMessage(error.reasonCode === 'hmo_not_on_register' ? NOT_ON_REGISTER : userMessage(error));
       } else if (bookUnknown || inDoubt(error)) {
         setBookUnknown(true);
@@ -184,7 +202,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     setMessage(null);
     try {
       await del('/availability/holds/{reservationId}', { params: { reservationId: held.reservation_id } });
-      startAgain('The time was released. Your earlier booking request did not book a visit.');
+      startAgain('The time was released. Your earlier booking request did not book a visit.', true);
     } catch (error) {
       if (error instanceof ApiError && error.status === 422) return await book(held, button, true);
       if (error instanceof ApiError && error.status === 401) void refresh();
@@ -199,7 +217,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     setMessage(null);
     try {
       await del('/availability/holds/{reservationId}', { params: { reservationId: held.reservation_id } });
-      startAgain('The time was released.');
+      startAgain('The time was released.', true);
     } catch (error) {
       // 422: this hold is already a booking.
       if (error instanceof ApiError && error.status === 422) setMessage(`${userMessage(error)} Check My appointments.`);
@@ -259,7 +277,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     return (
       <section className="detail-section wrap" aria-labelledby="review">
         <h2 id="review" ref={stepHeading} tabIndex={-1}>Check and book</h2>
-        {message ? <Notice tone="error">{message}</Notice> : null}
+        <ExistingVisits doctorId={doctorId} />
         <p role="status">This time is held until <time dateTime={hold.expires_at}>{formatWhen(hold.expires_at, slot.timezone)}</time>. If the hold ends first, choose a time again.</p>
         <dl className="facts">
           <dt>Doctor</dt><dd>{doctorName}</dd>
@@ -277,6 +295,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           payer={payer}
           cardId={cardId}
           disabled={busy || bookUnknown}
+          stale={staleCards}
           onPayer={(p) => { setPayer(p); setMessage(null); }}
           onCard={(id) => { setCardId(id); setMessage(null); }}
         />
@@ -285,6 +304,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
             {info.fee ? '' : 'If this service has a fee: '}Reserving does not confirm your visit; payment does. Online payment is still being set up and may not work yet. An unpaid time is released and you will not have a visit.
           </p>
         )}
+        {message ? <Notice tone="error">{message}</Notice> : null}
         <div className="actions">
           <Button loading={busy} disabled={hmo && !cardId} onClick={() => void book(hold, button)}>{busy ? 'Please wait…' : button}</Button>
           <Button variant="secondary" disabled={busy} onClick={() => void (bookUnknown ? abandon(hold, button) : release(hold, slot.timezone))}>Choose another time</Button>
@@ -298,9 +318,10 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
 
   return (
     <section className="detail-section wrap" aria-labelledby="times">
-      <h2 id="times">Choose a time</h2>
+      <h2 id="times" ref={timesHeading} tabIndex={-1}>Choose a time</h2>
       <p className="muted small">In-person visits only; online consultations cannot be booked yet. Times are in Philippine time and can change until you hold one. A self-pay service with a fee is confirmed only after payment, and online payment may not work yet.</p>
-      {message ? <Notice tone="error">{message}</Notice> : null}
+      {message ? <Notice tone={released ? 'success' : 'error'}>{message}</Notice> : null}
+      {signedIn ? <ExistingVisits doctorId={doctorId} /> : null}
       {message?.includes('My appointments') ? <p><Link href="/account/appointments">My appointments</Link></p> : null}
       {slots === 'loading' ? <p role="status" className="muted">Loading times…</p> : null}
       {slots === 'error' ? (

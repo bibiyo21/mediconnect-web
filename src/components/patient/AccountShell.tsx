@@ -2,9 +2,10 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Notice, PageState } from '@/components/ui';
 import { ApiError, userMessage } from '@/lib/api';
+import { UnreadContext, useUnreadCount } from './unread';
 import { signInHref } from '@/lib/next';
 import { SIGNED_OUT, useSession } from '@/lib/session';
 
@@ -12,6 +13,7 @@ const SECTIONS = [
   { href: '/account', label: 'Profile' },
   { href: '/account/appointments', label: 'My appointments' },
   { href: '/account/hmo-cards', label: 'HMO cards' },
+  { href: '/account/notifications', label: 'Notifications' },
 ];
 
 /** Signed-in shell. The redirect is a convenience: the API authorizes every request itself. */
@@ -43,23 +45,33 @@ export function AccountShell({ children }: { children: ReactNode }) {
     }
   };
 
+  // Keyed by account: if another account takes over the session, nothing loaded for the previous person stays on screen.
   return (
-    <>
+    <SignedIn key={account?.id} pathname={pathname} busy={busy} error={error} leave={() => void leave()}>{children}</SignedIn>
+  );
+}
+
+function SignedIn({ children, pathname, busy, error, leave }: { children: ReactNode; pathname: string; busy: boolean; error: string | null; leave: () => void }) {
+  const unread = useUnreadCount(pathname);
+  return (
+    <UnreadContext.Provider value={unread}>
       <div className="account-bar">
         <nav aria-label="My account">
           <ul className="nav-links">
             {SECTIONS.map((s) => (
               <li key={s.href}>
-                <Link href={s.href} aria-current={pathname === s.href ? 'page' : undefined}>{s.label}</Link>
+                <Link href={s.href} aria-current={pathname === s.href ? 'page' : undefined}>
+                  {s.label}
+                  {s.href === '/account/notifications' && unread.count ? ` (${unread.count} unread)` : ''}
+                </Link>
               </li>
             ))}
           </ul>
         </nav>
-        <Button variant="secondary" loading={busy} onClick={() => void leave()}>{busy ? 'Signing out…' : 'Sign out'}</Button>
+        <Button variant="secondary" loading={busy} onClick={leave}>{busy ? 'Signing out…' : 'Sign out'}</Button>
       </div>
       {error ? <Notice tone="error">{error}</Notice> : null}
-      {/* Remounts if another account takes over the session, so one person's data never stays on screen. */}
-      <Fragment key={account?.id}>{children}</Fragment>
-    </>
+      {children}
+    </UnreadContext.Provider>
   );
 }

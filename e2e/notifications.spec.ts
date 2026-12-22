@@ -1,0 +1,96 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+
+/** The patient's in-app notifications (6W-6). The browser calls the API itself, so it is mocked here. Synthetic data only. */
+const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
+const account = (id: string, first: string) => ({ id, email: `${first.toLowerCase()}.testpatient@example.test`, mobile_masked: null, email_verified: true, mobile_verified: false, status: 'ACTIVE', locale: 'en', roles: ['PATIENT'], profile: { first_name: first, middle_name: null, last_name: 'Testpatient' } });
+const note = (n: number, extra: object = {}) => ({
+  id: `01a1ff01-0000-7000-8000-00000000000${n}`, type: 'appointments.confirmed', title: `Appointment confirmed ${n}`, body: 'Open the app for details.',
+  data: { appointment_id: '01a1ef01-0000-7000-8000-00000000a001' }, read_at: null, created_at: '2026-12-20T01:00:00Z', ...extra,
+});
+
+async function mockApi(page: Page, options: { items?: object[]; fail?: boolean } = {}) {
+  const state = { who: 'A' as 'A' | 'B' | null, fail: options.fail ?? false, items: options.items ?? [note(1), note(2, { read_at: '2026-12-20T02:00:00Z', data: {}, type: 'walkins.called', title: 'Your turn at the clinic' })], read: [] as string[] };
+  await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e', domain: 'localhost', path: '/' }]);
+  await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
+  await page.route(/\/api\/v1\/(auth|notifications)/, async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace('/api/v1', '');
+    const ok = (data: unknown, meta: object = {}) => route.fulfill({ status: 200, headers, json: { success: true, data, meta, message: null } });
+    const no = (status: number, message: string) => route.fulfill({ status, headers, json: { success: false, message, errors: {}, code: 'ERROR' } });
+    if (path === '/auth/logout') { state.who = null; return ok(null); }
+    if (!state.who) return no(401, 'Unauthenticated.');
+    if (path === '/auth/me') return ok(state.who === 'A' ? account('u-a', 'Juan') : account('u-b', 'Maria'));
+    if (path.endsWith('/read')) {
+      const id = path.split('/')[2];
+      state.read.push(id);
+      return ok({ ...note(1), id, read_at: '2026-12-21T00:00:00Z' });
+    }
+    if (state.fail) return no(500, 'Server error.');
+    const mine = state.who === 'A' ? state.items : [];
+    const unread = mine.length ? 1 : 0;
+    if (url.searchParams.get('cursor') === 'two') return ok([note(3, { title: 'Appointment moved' })], { next_cursor: null, unread_count: unread });
+    return ok(mine, { next_cursor: mine.length ? 'two' : null, unread_count: unread });
+  });
+  return state;
+}
+
+async function checkPage(page: Page) {
+  await expect(page.getByRole('heading', { level: 1, name: 'Notifications' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+  expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+}
+
+test('list, open link, mark one read by keyboard, and show more', async ({ page }) => {
+  const api = await mockApi(page);
+  await page.goto('/account/notifications');
+  await expect(page.getByText('1 unread.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Notifications (1 unread)' })).toBeVisible();
+  await expect(page.getByRole('link', { name: /^View appointment/ })).toHaveCount(1);
+  await expect(page.getByRole('link', { name: /^View appointment/ })).toHaveAttribute('href', '/account/appointments/01a1ef01-0000-7000-8000-00000000a001');
+  await expect(page.getByRole('button', { name: /mark all/i })).toHaveCount(0);
+  await checkPage(page);
+
+  await page.getByRole('button', { name: /^Mark as read/ }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('No unread notifications.')).toBeVisible();
+  await expect(page.locator(`[data-id="${note(1).id}"]`)).toBeFocused();
+  expect(api.read).toEqual([note(1).id]);
+
+  await page.getByRole('button', { name: 'Show more' }).click();
+  await expect(page.getByRole('heading', { name: 'Appointment moved' })).toBeVisible();
+});
+
+test('empty and failed states, with a retry', async ({ page }) => {
+  const api = await mockApi(page, { items: [], fail: true });
+  await page.goto('/account/notifications');
+  await expect(page.getByText('Something went wrong on our side. Please try again.')).toBeVisible();
+  await expect(page.getByText('You have no notifications.')).toHaveCount(0);
+  await checkPage(page);
+  api.fail = false;
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByText('You have no notifications.')).toBeVisible();
+  await checkPage(page);
+});
+
+test('nothing of the previous person stays after an account switch or sign-out', async ({ page }) => {
+  const api = await mockApi(page);
+  await page.goto('/account/notifications');
+  await expect(page.getByRole('heading', { name: 'Appointment confirmed 1' })).toBeVisible();
+
+  // Another account takes over the session in this browser; coming back to the tab re-checks.
+  api.who = 'B';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText('You have no notifications.')).toBeVisible();
+  await expect(page.getByText('Appointment confirmed 1')).toHaveCount(0);
+
+  api.who = 'A';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByRole('heading', { name: 'Appointment confirmed 1' })).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/sign-in$/);
+  await expect(page.getByText('Appointment confirmed 1')).toHaveCount(0);
+  await page.goBack();
+  await expect(page.getByText('Appointment confirmed 1')).toHaveCount(0);
+});

@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 /** Doctor search (increment 3.6) against the mock API (test fixtures only). */
 const axe = async (page: Page) =>
-  (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze()).violations.map((v) => `${v.id}: ${v.help}`);
+  (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze()).violations.map((v) => `${v.id}: ${v.help}`);
 
 const searches = (page: Page) => {
   const seen: URL[] = [];

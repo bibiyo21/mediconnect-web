@@ -2,7 +2,7 @@
 
 /** How the visit is paid. HMO needs a saved card of the patient the time is held for. */
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, get, userMessage } from '@/lib/api';
 import { cardBlocked, cardLabel, COVERAGE_BEFORE_BOOKING, type Membership } from '@/lib/hmo';
@@ -37,10 +37,12 @@ export function HmoChoice({ dependentId, date, payer, cardId, disabled, stale, o
     }
   }, [dependentId, refresh]);
 
+  // Only a new refusal reads the cards again, not every new load() after one.
+  const seen = useRef(stale);
   useEffect(() => {
-    // State is set after the requests resolve.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (stale) void load();
+    if (stale === seen.current) return;
+    seen.current = stale;
+    void load();
   }, [stale, load]);
 
   const list = Array.isArray(cards) ? cards : [];

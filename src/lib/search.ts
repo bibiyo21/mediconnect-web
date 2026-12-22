@@ -7,8 +7,7 @@ import type { components, paths } from '@mediconnect/api-types';
  */
 export type DoctorResult = components['schemas']['DoctorSearchResultResource'];
 export type SpecialtySuggestion = components['schemas']['SpecialtySuggestionResource'];
-// The contract types the flag as a string; the server sends a boolean (HmoSuggestionResource annotation).
-export type HmoSuggestion = Omit<components['schemas']['HmoSuggestionResource'], 'regulator_not_listed'> & { regulator_not_listed: boolean };
+export type HmoSuggestion = components['schemas']['HmoSuggestionResource'];
 type DoctorQuery = NonNullable<paths['/search/doctors']['get']['parameters']['query']>;
 
 export type Mode = '' | 'IN_PERSON' | 'ONLINE';

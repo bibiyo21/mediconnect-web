@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppointmentList } from '@/components/patient/AppointmentList';
 import { AppointmentView } from '@/components/patient/AppointmentView';
@@ -21,7 +22,7 @@ const inTwoDays = new Date(Date.now() + 2 * 86400_000).toISOString();
 const slot = { slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, local_date: inTwoDays.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
 const appointment = { id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: inTwoDays, ends_at: inTwoDays, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: DOCTOR, display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: new Date(Date.now() + 600_000).toISOString(), cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null as string | null, needs_rescheduling: false, checked_in_at: null, history: [], reschedule_proposal: null as object | null, allowed_actions: ['cancel'], doctor_service_mode_id: 'm1' };
 
-type Reply = [number, object] | 'network';
+type Reply = [number, object] | 'network' | 'hang';
 const ok = (data: unknown, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
 const refuse = (status: number, code: string, message: string, reason_code?: string): Reply => [status, { success: false, code, message, errors: {}, reason_code }];
 
@@ -45,6 +46,7 @@ beforeEach(() => {
     const queue = routes[route] ?? [refuse(404, 'NOT_FOUND', 'Not found.')];
     const reply = queue.length > 1 ? queue.shift()! : queue[0];
     if (reply === 'network') throw new TypeError('offline');
+    if (reply === 'hang') return new Promise<Response>(() => {});
     return Response.json(reply[1], { status: reply[0] });
   }));
 });
@@ -847,6 +849,38 @@ describe('booking: what the patient already holds (gate fixes m-4, m-6, n-2)', (
     flow();
     await press('Check my visits again');
     expect(await screen.findByText(/You already have a booking with this doctor/)).toBeTruthy();
+  });
+
+  it('says the upcoming visits are still loading, without blocking booking (gate m-5)', async () => {
+    routes['GET /appointments'] = ['hang'];
+    flow();
+    expect(await screen.findByText(/Checking your upcoming visits with this doctor/)).toBeTruthy();
+    expect((await screen.findByRole('button', { name: 'Hold this time' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('keeps the retry button, and focus, while the visits are read again, then focuses the result', async () => {
+    routes['GET /appointments'] = [refuse(500, 'SERVER_ERROR', 'x'), 'hang'];
+    flow();
+    const retry = await screen.findByRole('button', { name: 'Check my visits again' });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(await screen.findByText(/Checking your upcoming visits/)).toBeTruthy();
+    expect(document.activeElement).toBe(retry);
+    fireEvent.click(retry);
+    expect(sent('GET /appointments')).toHaveLength(2);
+
+    cleanup();
+    routes['GET /appointments'] = [refuse(500, 'SERVER_ERROR', 'x'), ok([])];
+    flow();
+    await press('Check my visits again');
+    const none = await screen.findByText('We found no upcoming visits with this doctor.');
+    await waitFor(() => expect(document.activeElement).toBe(none.parentElement));
+  });
+
+  it('checks the session once per page load, also when React runs effects twice', async () => {
+    render(<StrictMode><SessionProvider><BookingFlow doctorId={DOCTOR} doctorName="Dr. Test" services={[]} locations={[]} /></SessionProvider></StrictMode>);
+    await screen.findByRole('heading', { name: 'Choose a time' });
+    expect(sent('GET /auth/me')).toHaveLength(1);
   });
 
   it('moves focus to the times after a release and shows it as good news', async () => {

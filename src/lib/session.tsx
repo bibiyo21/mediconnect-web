@@ -62,9 +62,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const clearNotice = useCallback(() => setState((prev) => (prev.notice ? { ...prev, notice: null } : prev)), []);
 
+  // One check per page load, even when React runs the effect twice (development): a second answer
+  // that arrives late can replace the session the CSRF token belongs to.
+  const checked = useRef(false);
   useEffect(() => {
     // Initial check against the server; state is set after the request resolves.
-    void refresh();
+    if (!checked.current) void refresh();
+    checked.current = true;
     // Coming back to the tab re-checks: the session may have expired or been ended elsewhere.
     const onVisible = () => {
       if (document.visibilityState === 'visible') void refresh();

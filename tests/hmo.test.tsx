@@ -19,7 +19,7 @@ vi.mock('next/navigation', () => ({
 const soon = new Date(Date.now() + 2 * 86400_000).toISOString();
 const slot = { slot_id: SLOT, starts_at: soon, ends_at: soon, local_date: soon.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
 const card = { id: 'card1', patient_profile_id: 'p1', hmo: { id: HMO, name: 'Test HMO', listed: true }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: 'Juan Testpatient', relationship_to_principal: null, principal_member_id: null, valid_from: null, valid_until: null as string | null, expired: false, verification_status: 'UNVERIFIED', coverage_requires_manual_confirmation: true };
-const coverage: Coverage = { id: 'cov1', status: 'PENDING', loa_required: false, checked_at: null, self_pay_consented: false };
+const coverage: Coverage = { id: 'cov1', status: 'PENDING', loa_required: false, checked_at: null, self_pay_consented: false, blocking_reason: null };
 const appointment = { id: 'a1', reference_code: 'MCTEST2345', status: 'CONFIRMED', consultation_type: 'IN_PERSON', starts_at: soon, ends_at: soon, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'HMO', fee: { amount: 70000, currency: 'PHP' }, hold_expires_at: null, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], reschedule_proposal: null, allowed_actions: ['cancel'], doctor_service_mode_id: 'm1', coverage };
 
 type Reply = [number, object];
@@ -368,6 +368,32 @@ describe('HMO booking edge cases', () => {
     fireEvent.click(await screen.findByRole('radio', { name: 'Use an HMO card' }));
     await screen.findByRole('combobox', { name: 'HMO card' });
     expect(seen.find((u) => u.includes('hmo-memberships'))).toContain('patient_profile_id=dep1');
+  });
+
+  it('shows why coverage cannot be confirmed on the appointment (gate m-3)', async () => {
+    routes['GET /appointments/a1'] = ok({ ...appointment, coverage: { ...coverage, blocking_reason: { code: 'membership_not_valid_on_date', message: 'The HMO card is not valid on the date of the visit.' } } });
+    inSession(<AppointmentView id="a1" />);
+    expect(await screen.findByText(/The HMO card is not valid on the date of the visit\. Contact the clinic/)).toBeTruthy();
+  });
+
+  it('reads the cards again for a refused card only once, not on every later hold (gate n-2)', async () => {
+    routes['POST /availability/holds'] = hold();
+    routes['POST /appointments'] = [422, { success: false, code: 'VALIDATION_ERROR', message: 'x', errors: {}, reason_code: 'hmo_not_on_register' }];
+    routes['DELETE /availability/holds/r1'] = ok(null);
+    flow();
+    await press('Hold this time');
+    fireEvent.click(await screen.findByRole('radio', { name: 'Use an HMO card' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: 'HMO card' }), { target: { value: 'card1' } });
+    await press('Book this time');
+    await waitFor(() => expect(sent('GET /patients/me/hmo-memberships')).toHaveLength(2));
+    await screen.findByRole('combobox', { name: 'HMO card' });
+    await press('Choose another time');
+    await screen.findByText('The time was released.');
+    fireEvent.click((await screen.findAllByRole('button', { name: /^\d{1,2}:\d{2}/ }))[0]);
+    await press('Hold this time');
+    await screen.findByRole('radio', { name: 'Use an HMO card' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent('GET /patients/me/hmo-memberships')).toHaveLength(2);
   });
 
   it('warns that moving an HMO visit reopens the check, then shows it as not confirmed', async () => {

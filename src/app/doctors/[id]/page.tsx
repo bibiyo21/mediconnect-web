@@ -1,3 +1,4 @@
+import { REGULATOR_WARNING } from '@/lib/hmo';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -100,12 +101,12 @@ function ServiceList({ services }: { services: Awaited<ReturnType<typeof getDoct
 async function AcceptedHmos({ doctorId, locations }: { doctorId: string; locations: { clinic_location_id: string; clinic_name: string; location_name: string }[] }) {
   const rows = await getAcceptedHmos(doctorId);
   if (rows === null) return null;
-  const byHmo = new Map<string, { name: string; places: string[] }>();
+  const byHmo = new Map<string, { name: string; flagged: boolean; places: string[] }>();
   for (const r of rows) {
     const at = locations.find((l) => l.clinic_location_id === r.clinic_location_id);
     const place = r.consultation_type === 'ONLINE' ? 'Online' : at ? `${at.clinic_name}, ${at.location_name}` : 'A clinic not listed here';
     const line = `${place}${r.plan ? `, ${r.plan.name} plan only` : ''}${r.loa_required ? ', approval letter (LOA) needed' : ''}`;
-    const entry = byHmo.get(r.hmo.id) ?? { name: r.hmo.name, places: [] };
+    const entry = byHmo.get(r.hmo.id) ?? { name: r.hmo.name, flagged: r.hmo.regulator_not_listed, places: [] };
     if (!entry.places.includes(line)) entry.places.push(line);
     byHmo.set(r.hmo.id, entry);
   }
@@ -116,7 +117,7 @@ async function AcceptedHmos({ doctorId, locations }: { doctorId: string; locatio
         <p className="muted">No HMO acceptance has been checked for this doctor yet. Ask the clinic.</p>
       ) : (
         <ul className="plain-list">
-          {[...byHmo].map(([hmoId, h]) => <li key={hmoId}><strong>{h.name}:</strong> {h.places.join('; ')}</li>)}
+          {[...byHmo].map(([hmoId, h]) => <li key={hmoId}><strong>{h.name}:</strong> {h.places.join('; ')}{h.flagged ? <span className="notice notice--warning"> {REGULATOR_WARNING}</span> : null}</li>)}
         </ul>
       )}
       <p className="muted small">This is not a promise of coverage. The clinic confirms your coverage for each visit. Some clinics may not be able to take a listed HMO yet.</p>

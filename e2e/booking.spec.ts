@@ -170,8 +170,10 @@ test('a taken time sends the patient back to the open times', async ({ page }) =
   await checkPage(page);
 });
 
-test('unanswered requests: the hold is locked for a retry, and an unknown booking is not released', async ({ page }) => {
-  await mockApi(page, { signedIn: true, lostHold: true, book: [[500, 'SERVER_ERROR', 'x'], [500, 'SERVER_ERROR', 'x']] });
+test('unanswered requests: the hold is locked for a retry, and leaving an unknown booking releases the hold', async ({ page }) => {
+  await mockApi(page, { signedIn: true, lostHold: true, book: [[500, 'SERVER_ERROR', 'x']] });
+  const booked: string[] = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/api/v1/appointments')) booked.push(r.url()); });
   await page.goto(`/book/${DOCTOR}?slot=${SLOT}`);
   await page.getByRole('button', { name: 'Hold this time' }).click();
   await expect(page.getByText('We do not know whether the time was held', { exact: false })).toBeVisible();
@@ -181,8 +183,9 @@ test('unanswered requests: the hold is locked for a retry, and an unknown bookin
   await page.getByRole('button', { name: 'Reserve this time' }).click();
   await expect(page.getByText('We do not know whether your booking was made', { exact: false })).toBeVisible();
   await page.getByRole('button', { name: 'Choose another time' }).click();
-  await expect(page.getByText('Check My appointments first', { exact: false })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Choose another time' })).toBeDisabled();
+  await expect(page.getByText('did not book a visit', { exact: false })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Choose a time' })).toBeVisible();
+  expect(booked).toHaveLength(1);
   await checkPage(page);
 });
 

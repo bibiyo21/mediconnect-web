@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppointmentView } from '@/components/patient/AppointmentView';
 import { BookingFlow } from '@/components/patient/BookingFlow';
 import { HmoCards } from '@/components/patient/HmoCards';
-import { cardBlocked, COVERAGE_TEXT, moveNote, offersSelfPay, type Coverage } from '@/lib/hmo';
+import { cardBlocked, type Membership, COVERAGE_TEXT, moveNote, offersSelfPay, type Coverage } from '@/lib/hmo';
 import { afterSignIn } from '@/lib/next';
 import { apiQuery, emptyFilters, filtersFromParams, pageUrl } from '@/lib/search';
 import { SessionProvider } from '@/lib/session';
@@ -386,4 +386,9 @@ describe('HMO booking edge cases', () => {
     await press('Confirm new time');
     await screen.findByRole('heading', { name: 'HMO coverage: Not confirmed yet' });
   });
+});
+
+it('blocks a card whose HMO the regulator does not list', () => {
+  const card = { hmo: { id: 'h', name: 'x', listed: true, regulator_not_listed: true }, valid_from: null, valid_until: null } as unknown as Membership;
+  expect(cardBlocked(card, '2026-12-22')).toMatch(/regulator does not list/);
 });

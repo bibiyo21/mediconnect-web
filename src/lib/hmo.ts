@@ -12,7 +12,13 @@ export const COVERAGE_PENDING =
 export const COVERAGE_BEFORE_BOOKING =
   'If you book with an HMO card, your visit is confirmed at once, but your coverage is not: the clinic checks it before or at the visit. Bring your HMO card, because the clinic sees only its last 4 characters here.';
 
-const MOVE_REOPENS = 'Moving asks the clinic to check your HMO coverage again. A new time is refused if your card or the doctor’s HMO acceptance does not apply on that date.';
+const MOVE_REOPENS = 'Moving asks the clinic to check your HMO coverage again. Your visit stays booked, but coverage for the new time is not confirmed until the clinic records it.';
+
+/** For an HMO with `regulator_not_listed`: it stays visible, but the server refuses a new booking with it. */
+export const REGULATOR_WARNING = 'The official regulator does not list this HMO at the moment, so it cannot be used for a new booking.';
+
+/** 422 `hmo_not_on_register` on a booking. */
+export const NOT_ON_REGISTER = `${REGULATOR_WARNING} Nothing was booked. Choose another card, or Self-pay.`;
 
 /** After an agreement to pay, a move skips the HMO checks and keeps the agreement. Otherwise it reopens the check. */
 export const moveNote = (selfPayConsented: boolean) =>
@@ -53,6 +59,7 @@ export function cardBlocked(card: Membership, date: string): string | null {
     return card.submission?.pending_review === false ? 'it is already saved under the listed HMO' : 'its HMO is not on our list yet';
   }
   if (!card.hmo.listed) return 'its HMO is not listed at the moment';
+  if (card.hmo.regulator_not_listed) return 'the official regulator does not list this HMO at the moment';
   if (card.valid_from && card.valid_from > date) return 'it is not valid yet on that date';
   if (card.valid_until && card.valid_until < date) return 'it has expired by that date';
   return null;

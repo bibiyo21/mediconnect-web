@@ -3,6 +3,7 @@
 /** Find a listed HMO by name or alias, then choose it. Used by the card form and the search filter. */
 import { useEffect, useRef, useState } from 'react';
 import { SelectField, TextField } from '@/components/ui';
+import { REGULATOR_WARNING } from '@/lib/hmo';
 import { isAbort, latestOnly, suggestHmos, type HmoSuggestion } from '@/lib/search';
 import { useDebouncedValue } from '@/lib/useDebouncedValue';
 
@@ -39,7 +40,7 @@ export function HmoPicker({ apiUrl, value, onChange, emptyLabel, name, error, va
   const listed = found.find((h) => h.id === value);
   // Keep the name once seen: a later search may not include it.
   if (listed && chosen?.id !== listed.id) setChosen(listed);
-  const options = value && !listed ? [chosen?.id === value ? chosen : { id: value, name: valueName || 'Chosen HMO', organization_type: '' }, ...found] : found;
+  const options = value && !listed ? [chosen?.id === value ? chosen : { id: value, name: valueName || 'Chosen HMO', organization_type: '', regulator_not_listed: false }, ...found] : found;
 
   const listedName = listed?.name;
   useEffect(() => {
@@ -61,8 +62,9 @@ export function HmoPicker({ apiUrl, value, onChange, emptyLabel, name, error, va
         }}
       >
         <option value="">{list === 'loading' ? 'Loading HMOs…' : emptyLabel}</option>
-        {options.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+        {options.map((h) => <option key={h.id} value={h.id}>{h.name}{h.regulator_not_listed ? ' (not on the regulator’s list)' : ''}</option>)}
       </SelectField>
+      {options.find((h) => h.id === value)?.regulator_not_listed ? <p className="notice notice--warning" role="status">{REGULATOR_WARNING}</p> : null}
       {list === 'error' ? (
         <p role="alert" className="small">We could not load the HMO list. <button type="button" className="button button--secondary" onClick={() => setRetry((n) => n + 1)}>Try again</button></p>
       ) : Array.isArray(list) && list.length === 0 ? (

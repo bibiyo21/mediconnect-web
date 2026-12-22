@@ -165,29 +165,43 @@ describe('booking', () => {
     expect(screen.getByRole('heading', { name: 'Check and book' })).toBeTruthy();
   });
 
-  it('settles an unknown booking with the same key instead of releasing it', async () => {
-    routes['POST /appointments'] = ['network', confirmed];
-    routes[RELEASE] = [ok(null)];
+  const unanswered = async (release: Reply, ...bookings: Reply[]) => {
+    routes['POST /appointments'] = ['network', ...bookings];
+    routes[RELEASE] = [release];
     await holdFree();
     await press('Book this time');
     await screen.findByText(/do not know whether your booking was made/);
     await press('Choose another time');
+  };
+
+  it('releases the hold after an unanswered booking and never sends the booking again', async () => {
+    await unanswered(ok(null), confirmed);
+    expect(await screen.findByText(/did not book a visit/)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Choose a time' })).toBeTruthy();
+    expect(sent(RELEASE)).toHaveLength(1);
+    expect(sent('POST /appointments')).toHaveLength(1);
+  });
+
+  it('shows the booking, with the same key, only when the release says it was made', async () => {
+    await unanswered(refuse(422, 'VALIDATION_FAILED', 'This time was used for a booking.'), confirmed);
     expect(await screen.findByRole('heading', { name: 'Appointment confirmed' })).toBeTruthy();
-    expect(screen.getByText(/the time was not released/)).toBeTruthy();
-    expect(sent(RELEASE)).toHaveLength(0);
+    expect(screen.getByText(/had booked this visit/)).toBeTruthy();
     const [first, second] = sent('POST /appointments');
     expect(second.key).toBe(first.key);
   });
 
-  it('blocks "Choose another time" while the booking is still unknown', async () => {
-    routes['POST /appointments'] = ['network'];
+  it('keeps the unknown state when the release gets no answer either', async () => {
+    await unanswered('network', confirmed);
+    expect(await screen.findByText(/could not release this time/)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Check and book' })).toBeTruthy();
+    expect(sent('POST /appointments')).toHaveLength(1);
+  });
+
+  it('explains an HMO that the regulator no longer lists', async () => {
+    routes['POST /appointments'] = [refuse(422, 'VALIDATION_FAILED', 'x', 'hmo_not_on_register')];
     await holdFree();
     await press('Book this time');
-    await screen.findByText(/do not know whether your booking was made/);
-    await press('Choose another time');
-    expect(await screen.findByText(/not released this time\. Check My appointments first/)).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Choose another time' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(sent(RELEASE)).toHaveLength(0);
+    expect(await screen.findByText(/official regulator does not list this HMO.*Nothing was booked/)).toBeTruthy();
   });
 
   it.each([

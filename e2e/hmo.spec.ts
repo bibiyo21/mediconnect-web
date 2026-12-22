@@ -31,6 +31,15 @@ async function check(page: Page) {
   expect(results.violations).toEqual([]);
 }
 
+test('an HMO the regulator does not list is shown with a warning and cannot be chosen for a booking', async ({ page }) => {
+  await mockAccount(page);
+  await page.route(/:3999\/api\/v1\/patients\/me\/hmo-memberships/, (route) =>
+    route.fulfill({ status: 200, headers, json: { success: true, data: [{ id: 'card1', patient_profile_id: 'p1', hmo: { id: HMO, name: LONG, listed: true, regulator_not_listed: true }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: LONG, valid_from: null, valid_until: null, expired: false }], meta: {}, message: null } }));
+  await page.goto('/account/hmo-cards');
+  await expect(page.getByText('The official regulator does not list this HMO', { exact: false })).toBeVisible();
+  await check(page);
+});
+
 test('HMO cards: list, add form and labels', async ({ page }) => {
   await mockAccount(page);
   await page.goto('/account/hmo-cards');

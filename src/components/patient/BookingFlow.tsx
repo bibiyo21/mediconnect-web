@@ -12,7 +12,7 @@ import { SlotPicker } from '@/components/patient/SlotPicker';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, del, get, post, userMessage } from '@/lib/api';
 import { formatFee, formatWhen, HOLD_ENDED, inDoubt, STATUS_LABELS, UNKNOWN_HOLD, unpaidMessage, useHoldRequest, useIdempotencyKey, type Appointment, type Dependent, type Hold } from '@/lib/appointments';
-import { COVERAGE_PENDING } from '@/lib/hmo';
+import { COVERAGE_PENDING, NOT_ON_REGISTER } from '@/lib/hmo';
 import { NEXT_OPEN_DAYS, nextOpenWindow, openSlots, type AvailabilitySlot } from '@/lib/availability';
 import { signInHref, withNext } from '@/lib/next';
 import { useSession } from '@/lib/session';
@@ -50,7 +50,6 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const [busy, setBusy] = useState(false);
   // An unanswered booking: it must be settled before the time can be called released.
   const [bookUnknown, setBookUnknown] = useState(false);
-  const [releaseBlocked, setReleaseBlocked] = useState(false);
   const { holdUnknown, requestHold } = useHoldRequest();
   const bookKey = useIdempotencyKey();
   const stepHeading = useRef<HTMLHeadingElement>(null);
@@ -115,7 +114,6 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     setPayer('SELF_PAY');
     setCardId('');
     setBookUnknown(false);
-    setReleaseBlocked(false);
     choose(null);
     setMessage(why);
     setSlots('loading');
@@ -146,14 +144,13 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const book = async (held: Hold, button: string, leaving = false) => {
     setBusy(true);
     setMessage(null);
-    setReleaseBlocked(false);
     try {
       const body = payer === 'HMO'
         ? { reservation_id: held.reservation_id, payer_type: 'HMO' as const, hmo_membership_id: cardId }
         : { reservation_id: held.reservation_id, payer_type: 'SELF_PAY' as const };
       const data = await post('/appointments', body, { idempotencyKey: bookKey.keyFor(JSON.stringify(body)) });
       bookKey.settle();
-      if (leaving) setMessage('Your earlier request is saved below, so the time was not released. To give it up, open the appointment and cancel it.');
+      if (leaving) setMessage('Your earlier request had booked this visit, so the time was not released. To give it up, open the appointment and cancel it.');
       setBooked(data);
     } catch (error) {
       bookKey.settle(error);
@@ -163,16 +160,35 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         startAgain(bookUnknown || why.includes('already used') ? `${why} ${CHECK_MINE}` : why);
       } else if (error instanceof ApiError && error.status === 422) {
         setBookUnknown(false);
-        setMessage(userMessage(error));
+        if (error.reasonCode === 'hmo_not_on_register') setCardId('');
+        setMessage(error.reasonCode === 'hmo_not_on_register' ? NOT_ON_REGISTER : userMessage(error));
       } else if (bookUnknown || inDoubt(error)) {
         setBookUnknown(true);
-        setReleaseBlocked(leaving);
-        setMessage(leaving ? 'We still do not know whether your booking was made, so we have not released this time. Check My appointments first.' : unknownBooking(button));
+        setMessage(leaving ? 'Your earlier request had booked this time, but we could not load the visit. Check My appointments.' : unknownBooking(button));
       } else if (error instanceof ApiError && error.code === 'CONCURRENT_MODIFICATION') {
         setMessage(`That time was busy for a moment. Please press "${button}" again.`);
       } else {
         setMessage(userMessage(error));
       }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Leaving while a booking is unanswered. Releasing first means a request that never arrived cannot book later.
+   * Only a 422 (the hold is already a booking) sends the request again, with the same key, to show that booking.
+   */
+  const abandon = async (held: Hold, button: string) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await del('/availability/holds/{reservationId}', { params: { reservationId: held.reservation_id } });
+      startAgain('The time was released. Your earlier booking request did not book a visit.');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 422) return await book(held, button, true);
+      if (error instanceof ApiError && error.status === 401) void refresh();
+      setMessage('We still do not know whether your booking was made, and we could not release this time. Try again, or check My appointments.');
     } finally {
       setBusy(false);
     }
@@ -271,7 +287,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         )}
         <div className="actions">
           <Button loading={busy} disabled={hmo && !cardId} onClick={() => void book(hold, button)}>{busy ? 'Please wait…' : button}</Button>
-          <Button variant="secondary" disabled={busy || releaseBlocked} onClick={() => void (bookUnknown ? book(hold, button, true) : release(hold, slot.timezone))}>Choose another time</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => void (bookUnknown ? abandon(hold, button) : release(hold, slot.timezone))}>Choose another time</Button>
         </div>
         <p><Link href="/account/appointments">My appointments</Link></p>
       </section>

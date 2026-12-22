@@ -9,7 +9,7 @@ import { HmoPicker } from '@/components/HmoPicker';
 import { Button, Notice, SelectField, TextField, useFocusFirstError } from '@/components/ui';
 import { API_URL, ApiError, del, get, getPage, patch, post, serverFieldErrors, userMessage } from '@/lib/api';
 import { inDoubt, useIdempotencyKey, type Dependent } from '@/lib/appointments';
-import { cardLabel, type Membership } from '@/lib/hmo';
+import { cardLabel, type Membership, REGULATOR_WARNING } from '@/lib/hmo';
 import { useSession } from '@/lib/session';
 import type { components } from '@mediconnect/api-types';
 
@@ -118,13 +118,14 @@ export function HmoCards() {
             <p>Card {c.membership_number_masked}{c.plan ? ` · ${c.plan.name}` : ''}</p>
             <p>{c.member_name} <span className="muted">(for {whose(c.patient_profile_id)})</span></p>
             {c.valid_until ? <p className="muted small">{c.expired ? 'Expired on' : 'Valid until'} {c.valid_until}</p> : null}
+            {c.hmo?.regulator_not_listed ? <p className="notice notice--warning" role="note">{REGULATOR_WARNING}</p> : null}
             {c.submission?.pending_review ? <p className="notice notice--warning" role="note">This HMO is being reviewed. It is not a listed or accredited HMO, so the card cannot be used to book.</p> : null}
             {!c.hmo && c.submission && !c.submission.pending_review ? (
               <p className="notice notice--warning" role="note">{c.submission.status === 'REJECTED' ? 'This HMO name is not on our list, so the card cannot be used to book.' : 'This card is already saved under the listed HMO. Use that one to book.'}</p>
             ) : null}
             {removing === c.id ? (
               <div role="group" aria-labelledby={`remove-${c.id}`}>
-                <p id={`remove-${c.id}`}>Remove this card<span className="sr-only">, {cardLabel(c)}</span>? Past bookings keep their record of it. If an upcoming visit uses this card, the clinic cannot confirm its coverage and you cannot move that visit.</p>
+                <p id={`remove-${c.id}`}>Remove this card<span className="sr-only">, {cardLabel(c)}</span>? Past bookings keep their record of it. If an upcoming visit uses this card, the clinic cannot confirm its coverage including after you move that visit.</p>
                 <div className="actions">
                   <Button loading={busy} onClick={() => void remove(c)} autoFocus>{busy ? 'Removing…' : 'Yes, remove it'}</Button>
                   <Button variant="secondary" disabled={busy} onClick={() => { setKept(c.id); setRemoving(null); }}>Keep it</Button>
@@ -147,7 +148,7 @@ type Relationship = NonNullable<components['schemas']['StoreMembershipRequest'][
 const RELATIONSHIPS: Record<Relationship, string> = { SELF: 'This is the principal member', SPOUSE: 'Spouse', CHILD: 'Child', PARENT: 'Parent', OTHER: 'Other' };
 
 type Submitted = { id: string; name: string };
-type Candidate = { hmo_id: string; name: string };
+type Candidate = { hmo_id: string; name: string; regulator_not_listed: boolean };
 
 /** "My HMO is not listed" (CLAUDE.md §13.5): sends the name for review. Nothing sent here is ever shown as accredited. */
 function UnlistedHmo({ chosenId, submitted, onFail, onListed, onSubmitted }: {
@@ -161,15 +162,15 @@ function UnlistedHmo({ chosenId, submitted, onFail, onListed, onSubmitted }: {
   const [name, setName] = useState('');
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   // The HMO we chose for the patient; the note goes once they pick another.
-  const [matched, setMatched] = useState<{ id: string; name: string } | null>(null);
+  const [matched, setMatched] = useState<{ id: string; name: string; flagged: boolean } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const key = useIdempotencyKey();
 
-  const choose = (id: string, hmoName: string) => {
+  const choose = (id: string, hmoName: string, flagged: boolean) => {
     setOpen(false);
     setCandidates([]);
-    setMatched({ id, name: hmoName });
+    setMatched({ id, name: hmoName, flagged });
     onListed(id, hmoName);
   };
 
@@ -183,19 +184,17 @@ function UnlistedHmo({ chosenId, submitted, onFail, onListed, onSubmitted }: {
     setMatched(null);
     try {
       if (!noneOfThese) {
-        const match = await post('/hmos/match', { input }) as unknown as { outcome: 'EXACT' | 'CANDIDATES' | 'NO_MATCH'; candidates: Candidate[] };
-        if (match.outcome === 'EXACT') return choose(match.candidates[0].hmo_id, match.candidates[0].name);
+        const match = await post('/hmos/match', { input });
+        if (match.outcome === 'EXACT') return choose(match.candidates[0].hmo_id, match.candidates[0].name, match.candidates[0].regulator_not_listed);
         if (match.outcome === 'CANDIDATES') return setCandidates(match.candidates);
       }
       const data = await post('/hmos/submissions', { input }, { idempotencyKey: key.keyFor(input) });
       key.settle();
-      // The generated schema describes only one of the two outcomes, so the shape is read by hand.
-      const out = data as unknown as { outcome: 'MATCHED' | 'SUBMITTED'; hmo: { id: string; name: string } | null; submission: Submitted | null };
-      if (out.outcome === 'MATCHED' && out.hmo) return choose(out.hmo.id, out.hmo.name);
-      if (out.submission) {
+      if (data.outcome === 'MATCHED' && data.hmo) return choose(data.hmo.id, data.hmo.name, data.hmo.regulator_not_listed);
+      if (data.submission) {
         setOpen(false);
         setCandidates([]);
-        onSubmitted({ id: out.submission.id, name: input });
+        onSubmitted({ id: data.submission.id, name: input });
       }
     } catch (failure) {
       key.settle(failure);
@@ -207,7 +206,7 @@ function UnlistedHmo({ chosenId, submitted, onFail, onListed, onSubmitted }: {
 
   return (
     <>
-      {matched && matched.id === chosenId ? <p role="status">{matched.name} is on our list, so we chose it for you.</p> : null}
+      {matched && matched.id === chosenId ? <p role="status">{matched.name} is on our list, so we chose it for you.{matched.flagged ? ` ${REGULATOR_WARNING}` : ''}</p> : null}
       {submitted ? <p className="notice notice--warning" role="status">We sent “{submitted.name}” for review. It is not a listed or accredited HMO. You can save your card, but you cannot book with it while it is being reviewed.</p> : null}
       {open ? (
         <>
@@ -226,7 +225,7 @@ function UnlistedHmo({ chosenId, submitted, onFail, onListed, onSubmitted }: {
             <div role="group" aria-label="Listed HMOs with a similar name">
               <p className="small" role="status">Did you mean one of these listed HMOs?</p>
               <div className="actions">
-                {candidates.map((c) => <Button key={c.hmo_id} type="button" variant="secondary" disabled={busy} onClick={() => choose(c.hmo_id, c.name)}>Use {c.name}</Button>)}
+                {candidates.map((c) => <Button key={c.hmo_id} type="button" variant="secondary" disabled={busy} onClick={() => choose(c.hmo_id, c.name, c.regulator_not_listed)}>Use {c.name}</Button>)}
                 <Button type="button" variant="secondary" loading={busy} onClick={() => void send(true)}>None of these, send for review</Button>
               </div>
             </div>

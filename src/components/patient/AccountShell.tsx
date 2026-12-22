@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Button, Notice, PageState } from '@/components/ui';
-import { userMessage } from '@/lib/api';
+import { ApiError, userMessage } from '@/lib/api';
 import { signInHref } from '@/lib/next';
 import { SIGNED_OUT, useSession } from '@/lib/session';
 
@@ -37,7 +37,8 @@ export function AccountShell({ children }: { children: ReactNode }) {
     try {
       await signOut();
     } catch (e) {
-      setError(`You are still signed in. ${userMessage(e)}`);
+      // Without an answer (network, time limit) the logout may or may not have reached the server.
+      setError(`${e instanceof ApiError ? 'You are still signed in.' : 'We could not confirm that you are signed out.'} ${userMessage(e)}`);
       setBusy(false);
     }
   };

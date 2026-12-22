@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@/components/ui';
 import { ApiError, getPage } from '@/lib/api';
 import { formatWhen, STATUS_LABELS, type Appointment } from '@/lib/appointments';
-import { useSession } from '@/lib/session';
+import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
 const OVER: Appointment['status'][] = ['COMPLETED', 'CANCELLED', 'EXPIRED', 'NO_SHOW'];
 // ponytail: 5 pages of upcoming visits is far past what one patient holds; My appointments lists them all.
@@ -33,7 +33,7 @@ export function ExistingVisits({ doctorId }: { doctorId: string }) {
       const found: Appointment[] = [];
       let cursor: string | undefined;
       for (let page = 0; page < MAX_PAGES; page++) {
-        const data = await getPage('/appointments', { query: { from, cursor } });
+        const data = await getPage('/appointments', { query: { from, cursor }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
         found.push(...(data.data as Appointment[]).filter((a) => a.doctor.id === doctorId && !OVER.includes(a.status)));
         if (!data.nextCursor) break;
         cursor = data.nextCursor;

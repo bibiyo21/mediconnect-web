@@ -6,7 +6,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/components/ui';
 import { ApiError, post, serverFieldErrors, userMessage, type PostData } from '@/lib/api';
 import { afterSignIn, withNext } from '@/lib/next';
-import { SIGNED_OUT, useSession } from '@/lib/session';
+import { REQUEST_TIMEOUT_MS, SIGNED_OUT, useSession } from '@/lib/session';
 import type { Errors } from '@/lib/validation';
 
 type LoginData = PostData<'/auth/login'> | PostData<'/auth/mfa/verify'>;
@@ -18,7 +18,7 @@ const STILL_SIGNED_IN = 'We could not finish signing you out of this browser, so
 /** Ends the server session; false when it may still be open. */
 async function endSession(): Promise<boolean> {
   try {
-    await post('/auth/logout');
+    await post('/auth/logout', undefined, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     return true;
   } catch (error) {
     // 401: there is no session left to end.
@@ -28,7 +28,7 @@ async function endSession(): Promise<boolean> {
 
 export function SignInForm() {
   const router = useRouter();
-  const { status, notice, refresh } = useSession();
+  const { status, notice, refresh, cancelCheck } = useSession();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [challengeId, setChallengeId] = useState<string | null>(null);
@@ -47,6 +47,7 @@ export function SignInForm() {
   if (status !== 'signedOut') return <PageState title="Sign in" message="Loading…" />;
 
   const run = async (action: () => Promise<void>, fields: Record<string, string>) => {
+    cancelCheck();
     setBusy(true);
     setErrors({});
     setFormError(null);

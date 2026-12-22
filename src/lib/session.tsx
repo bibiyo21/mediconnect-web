@@ -11,6 +11,8 @@ export type SessionStatus = 'loading' | 'signedOut' | 'signedIn' | 'unavailable'
 
 export const SESSION_ENDED = 'Your session ended. Please sign in again.';
 export const SIGNED_OUT = 'You have signed out.';
+/** Time limit for a session check, a sign-out and other requests a person waits on. */
+export const REQUEST_TIMEOUT_MS = 10_000;
 
 interface SessionValue {
   status: SessionStatus;
@@ -19,6 +21,8 @@ interface SessionValue {
   notice: string | null;
   refresh: () => Promise<SessionStatus>;
   clearNotice: () => void;
+  /** Drops a check in flight. Call before signing in: its late answer could replace the new session. */
+  cancelCheck: () => void;
   /** Throws when the server could not end the session: the cookie is HttpOnly, so only the server can. */
   signOut: () => Promise<void>;
 }
@@ -29,36 +33,52 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<{ status: SessionStatus; account: Account | null; notice: string | null }>({ status: 'loading', account: null, notice: null });
   // Every check and sign-out takes a new number, so a slow older answer can never bring a session back.
   const latest = useRef(0);
+  const inFlight = useRef<AbortController | null>(null);
+  const newest = useRef<Promise<SessionStatus> | null>(null);
 
-  const refresh = useCallback(async (): Promise<SessionStatus> => {
-    const turn = ++latest.current;
-    let next: { status: SessionStatus; account: Account | null };
-    try {
-      next = { status: 'signedIn', account: await fetchAccount() };
-    } catch (error) {
-      next = { status: error instanceof ApiError && error.status === 401 ? 'signedOut' : 'unavailable', account: null };
-    }
-    if (turn !== latest.current) return next.status;
-    setState((prev) => {
-      // A passing network or server error changes nothing once the answer is known:
-      // it neither ends a working session nor takes away a half-filled form.
-      if (next.status === 'unavailable' && (prev.status === 'signedIn' || prev.status === 'signedOut')) return prev;
-      const notice = next.status === 'signedIn' ? null : prev.status === 'signedIn' ? SESSION_ENDED : prev.notice;
-      return { ...next, notice };
-    });
-    return next.status;
+  // A replaced request is aborted, not just ignored: a late answer would still set its cookies.
+  const cancelCheck = useCallback(() => {
+    latest.current += 1;
+    inFlight.current?.abort();
+    newest.current = null;
   }, []);
+
+  const refresh = useCallback((): Promise<SessionStatus> => {
+    cancelCheck();
+    const turn = latest.current;
+    const controller = (inFlight.current = new AbortController());
+    const check = (async (): Promise<SessionStatus> => {
+      let next: { status: SessionStatus; account: Account | null };
+      try {
+        next = { status: 'signedIn', account: await fetchAccount(AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])) };
+      } catch (error) {
+        next = { status: error instanceof ApiError && error.status === 401 ? 'signedOut' : 'unavailable', account: null };
+      }
+      // Replaced: whoever awaits this one gets the newer check's answer.
+      if (turn !== latest.current) return newest.current ?? next.status;
+      setState((prev) => {
+        // A passing network or server error changes nothing once the answer is known:
+        // it neither ends a working session nor takes away a half-filled form.
+        if (next.status === 'unavailable' && (prev.status === 'signedIn' || prev.status === 'signedOut')) return prev;
+        const notice = next.status === 'signedIn' ? null : prev.status === 'signedIn' ? SESSION_ENDED : prev.notice;
+        return { ...next, notice };
+      });
+      return next.status;
+    })();
+    newest.current = check;
+    return check;
+  }, [cancelCheck]);
 
   const signOut = useCallback(async () => {
     try {
-      await post('/auth/logout');
+      await post('/auth/logout', undefined, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     } catch (error) {
       // 401: there is no session left to end.
       if (!(error instanceof ApiError && error.status === 401)) throw error;
     }
-    latest.current += 1;
+    cancelCheck();
     setState({ status: 'signedOut', account: null, notice: SIGNED_OUT });
-  }, []);
+  }, [cancelCheck]);
 
   const clearNotice = useCallback(() => setState((prev) => (prev.notice ? { ...prev, notice: null } : prev)), []);
 
@@ -77,7 +97,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [refresh]);
 
-  const value = useMemo(() => ({ ...state, refresh, signOut, clearNotice }), [state, refresh, signOut, clearNotice]);
+  const value = useMemo(() => ({ ...state, refresh, signOut, clearNotice, cancelCheck }), [state, refresh, signOut, clearNotice, cancelCheck]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

@@ -39,7 +39,7 @@ type Step = 'contact' | 'code' | 'details';
  */
 export function RegisterForm() {
   const router = useRouter();
-  const { status, refresh, clearNotice } = useSession();
+  const { status, refresh, clearNotice, cancelCheck } = useSession();
   const [step, setStep] = useState<Step>('contact');
   const [contact, setContact] = useState('');
   const [challenge, setChallenge] = useState<{ id: string; destination: string } | null>(null);
@@ -86,6 +86,7 @@ export function RegisterForm() {
   };
 
   const run = async (action: () => Promise<void>, fields: Record<string, string>) => {
+    cancelCheck();
     setBusy(true);
     setErrors({});
     setFormError(null);

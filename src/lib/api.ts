@@ -47,8 +47,8 @@ async function request<T>(url: string, init: RequestInit): Promise<Envelope<T>> 
   return body ?? {};
 }
 
-export function fetchAccount(): Promise<Account> {
-  return get('/auth/me') as Promise<Account>;
+export function fetchAccount(signal?: AbortSignal): Promise<Account> {
+  return get('/auth/me', { signal }) as Promise<Account>;
 }
 
 type GetPath = { [P in keyof paths]: paths[P] extends { get: object } ? P : never }[keyof paths];
@@ -63,6 +63,8 @@ export interface CallOptions {
   query?: Record<string, string | undefined>;
   /** Same key to retry the same request, a new one for a new request (lib/appointments.ts). */
   idempotencyKey?: string;
+  /** Aborts the request: a time limit, or a newer request that replaces it. */
+  signal?: AbortSignal;
 }
 
 function urlFor(path: string, { params = {}, query = {} }: CallOptions): string {
@@ -77,28 +79,28 @@ function urlFor(path: string, { params = {}, query = {} }: CallOptions): string 
 const readInit: RequestInit = { headers: { Accept: 'application/json' } };
 
 export async function get<P extends GetPath>(path: P, options: CallOptions = {}): Promise<GetData<P>> {
-  return (await request<GetData<P>>(urlFor(path, options), readInit)).data as GetData<P>;
+  return (await request<GetData<P>>(urlFor(path, options), { ...readInit, signal: options.signal })).data as GetData<P>;
 }
 
 /** A cursor-paginated GET: the page and the cursor for the next one. */
 export async function getPage<P extends GetPath>(path: P, options: CallOptions = {}): Promise<{ data: GetData<P>; nextCursor: string | null }> {
-  const body = await request<GetData<P>>(urlFor(path, options), readInit);
+  const body = await request<GetData<P>>(urlFor(path, options), { ...readInit, signal: options.signal });
   return { data: body.data as GetData<P>, nextCursor: body.meta?.next_cursor ?? null };
 }
 
 /** A state-changing call: fetches Sanctum's CSRF cookie first, then echoes it back in X-XSRF-TOKEN. */
-async function write<T>(method: 'POST' | 'PATCH' | 'DELETE', url: string, body: unknown, idempotencyKey?: string): Promise<T> {
-  await request(new URL('/sanctum/csrf-cookie', API_URL).toString(), {});
+async function write<T>(method: 'POST' | 'PATCH' | 'DELETE', url: string, body: unknown, idempotencyKey?: string, signal?: AbortSignal): Promise<T> {
+  await request(new URL('/sanctum/csrf-cookie', API_URL).toString(), { signal });
   const token = document.cookie.split('; ').find((c) => c.startsWith('XSRF-TOKEN='));
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (token) headers['X-XSRF-TOKEN'] = decodeURIComponent(token.slice('XSRF-TOKEN='.length));
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  return (await request<T>(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })).data as T;
+  return (await request<T>(url, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) })).data as T;
 }
 
 export function post<P extends PostPath>(path: P, body?: PostBody<P>, options: CallOptions = {}): Promise<PostData<P>> {
-  return write<PostData<P>>('POST', urlFor(path, options), body, options.idempotencyKey);
+  return write<PostData<P>>('POST', urlFor(path, options), body, options.idempotencyKey, options.signal);
 }
 
 type PatchPath = { [P in keyof paths]: paths[P] extends { patch: object } ? P : never }[keyof paths];

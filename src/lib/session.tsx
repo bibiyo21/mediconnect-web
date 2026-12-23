@@ -101,6 +101,38 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [refresh]);
 
+  const { status } = state;
+  const identity = state.status === 'signedIn' ? (state.account?.id ?? null) : state.status === 'signedOut' ? null : undefined;
+  // Another window of this browser shares the session cookie, so it must hear when who is signed in changes
+  // here (A signs out, B signs in) and drop what it holds. Only a signal is sent, never who it is.
+  const channel = useRef<BroadcastChannel | null>(null);
+  const known = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const opened = (channel.current = new BroadcastChannel('mediconnect-session'));
+    return () => {
+      opened.close();
+      channel.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    if (identity === undefined) return;
+    if (known.current !== undefined && known.current !== identity) channel.current?.postMessage('changed');
+    known.current = identity;
+  }, [identity]);
+  // Only a signed-in window holds anything to drop, and a check while signed out could replace a sign-in.
+  useEffect(() => {
+    if (status !== 'signedIn') return;
+    const check = () => void refresh();
+    const opened = channel.current;
+    window.addEventListener('focus', check);
+    opened?.addEventListener('message', check);
+    return () => {
+      window.removeEventListener('focus', check);
+      opened?.removeEventListener('message', check);
+    };
+  }, [status, refresh]);
+
   const value = useMemo(() => ({ ...state, refresh, signOut, clearNotice, cancelCheck }), [state, refresh, signOut, clearNotice, cancelCheck]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

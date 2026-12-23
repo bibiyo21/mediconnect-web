@@ -89,18 +89,24 @@ export async function getPage<P extends GetPath>(path: P, options: CallOptions =
 }
 
 /** A state-changing call: fetches Sanctum's CSRF cookie first, then echoes it back in X-XSRF-TOKEN. */
-async function write<T>(method: 'POST' | 'PATCH' | 'DELETE', url: string, body: unknown, idempotencyKey?: string, signal?: AbortSignal): Promise<T> {
+async function write<T>(method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, body: unknown, idempotencyKey?: string, signal?: AbortSignal): Promise<Envelope<T>> {
   await request(new URL('/sanctum/csrf-cookie', API_URL).toString(), { signal });
   const token = document.cookie.split('; ').find((c) => c.startsWith('XSRF-TOKEN='));
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (token) headers['X-XSRF-TOKEN'] = decodeURIComponent(token.slice('XSRF-TOKEN='.length));
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  return (await request<T>(url, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) })).data as T;
+  return request<T>(url, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
 export function post<P extends PostPath>(path: P, body?: PostBody<P>, options: CallOptions = {}): Promise<PostData<P>> {
-  return write<PostData<P>>('POST', urlFor(path, options), body, options.idempotencyKey, options.signal);
+  return write<PostData<P>>('POST', urlFor(path, options), body, options.idempotencyKey, options.signal).then((r) => r.data as PostData<P>);
+}
+
+/** A notification POST whose answer also carries how many are still unread (null: the server did not say). */
+export async function postNotification<P extends PostPath>(path: P, body?: PostBody<P>, options: CallOptions = {}): Promise<{ data: PostData<P>; unreadCount: number | null }> {
+  const result = await write<PostData<P>>('POST', urlFor(path, options), body, undefined, options.signal);
+  return { data: result.data as PostData<P>, unreadCount: result.meta?.unread_count ?? null };
 }
 
 type PatchPath = { [P in keyof paths]: paths[P] extends { patch: object } ? P : never }[keyof paths];

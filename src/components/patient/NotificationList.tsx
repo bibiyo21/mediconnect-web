@@ -3,49 +3,74 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@/components/ui';
-import { ApiError, getPage, post, userMessage } from '@/lib/api';
+import { ApiError, getPage, postNotification, userMessage } from '@/lib/api';
 import { formatWhen } from '@/lib/appointments';
 import { notificationHref, type Notification } from '@/lib/notifications';
-import { useSession } from '@/lib/session';
+import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 import { useUnread } from './unread';
 
 type State = { items: Notification[]; next: string | null; loading: boolean; error: string | null; loaded: boolean };
 
 const EMPTY: State = { items: [], next: null, loading: true, error: null, loaded: false };
 
+type Request = { cursor?: string; /** Page 1 again, keeping the older pages already open. */ top?: boolean };
+
 /** GET /notifications: your own only, newest first. There is no "mark all as read" here yet. */
 export function NotificationList() {
   const { account, refresh } = useSession();
   const { count, set: setCount } = useUnread();
   const [state, setState] = useState<State>(EMPTY);
-  const [marking, setMarking] = useState<string | null>(null);
+  const [marking, setMarking] = useState<ReadonlySet<string>>(new Set());
   const [markError, setMarkError] = useState<string | null>(null);
   const turn = useRef(0);
   const pages = useRef(0);
+  const loading = useRef(false);
+  const last = useRef<Request>({});
+  const shown = useRef<Notification[]>([]);
+  const inFlight = useRef(new Set<string>());
+  // Answers to marks made together can arrive in either order: the smallest count is the latest.
+  const lowest = useRef(Infinity);
+  const focusNext = useRef<string | null>(null);
   const list = useRef<HTMLUListElement>(null);
-  const isDoctor = Boolean(account?.roles.includes('DOCTOR'));
+  const hasOtherSide = Boolean(account?.roles.some((r) => r === 'DOCTOR' || r === 'CLINIC_MANAGER' || r === 'CLINIC_STAFF'));
 
-  const load = useCallback(async (cursor?: string) => {
+  const focusNotice = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
+
+  const load = useCallback(async (request: Request = {}) => {
     const mine = ++turn.current;
+    const { cursor, top } = request;
+    last.current = request;
+    loading.current = true;
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
-      const page = await getPage('/notifications', { query: { cursor } });
+      const page = await getPage('/notifications', { query: { cursor }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
       if (mine !== turn.current) return;
-      pages.current = cursor ? pages.current + 1 : 1;
+      loading.current = false;
       const items = page.data as Notification[];
+      const old = shown.current;
+      // Without an overlap there may be a gap between page 1 and what is open: start again from page 1.
+      const keep = Boolean(top) && items.some((n) => old.some((o) => o.id === n.id));
+      pages.current = cursor ? pages.current + 1 : keep ? pages.current : 1;
       // A notice that arrived between two pages shifts the list; the same one is never shown twice.
-      setState((s) => ({ items: cursor ? [...s.items, ...items.filter((n) => !s.items.some((o) => o.id === n.id))] : items, next: page.nextCursor, loading: false, error: null, loaded: true }));
+      const added = cursor ? items.filter((n) => !old.some((o) => o.id === n.id)) : [];
+      shown.current = cursor ? [...old, ...added] : keep ? [...items, ...old.filter((o) => !items.some((n) => n.id === o.id))] : items;
+      // "Show more" goes away after the last page: the keyboard moves to what it loaded.
+      if (cursor && !page.nextCursor) focusNext.current = added[0]?.id ?? null;
+      const next = shown.current;
+      setState((s) => ({ items: next, next: keep ? s.next : page.nextCursor, loading: false, error: null, loaded: true }));
       setCount(page.unreadCount);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) void refresh();
-      if (mine === turn.current) setState((s) => ({ ...s, loading: false, error: userMessage(error) }));
+      if (mine !== turn.current) return;
+      loading.current = false;
+      setState((s) => ({ ...s, loading: false, error: userMessage(error) }));
     }
   }, [refresh, setCount]);
 
   useEffect(() => {
     void load();
     // Back online or back to the tab: ask again, but never throw away pages the person has opened.
-    const again = () => { if (document.visibilityState === 'visible' && pages.current <= 1) void load(); };
+    const again = () => { if (document.visibilityState === 'visible' && !loading.current) void load({ top: pages.current > 1 }); };
     window.addEventListener('online', again);
     document.addEventListener('visibilitychange', again);
     return () => {
@@ -54,20 +79,42 @@ export function NotificationList() {
     };
   }, [load]);
 
+  useEffect(() => {
+    if (!focusNext.current) return;
+    focusNotice(focusNext.current);
+    focusNext.current = null;
+  }, [state.items]);
+
+  const change = (update: (items: Notification[]) => Notification[]) => {
+    shown.current = update(shown.current);
+    const items = shown.current;
+    setState((s) => ({ ...s, items }));
+  };
+
+  const failedMark = (error: unknown) => {
+    // 404: not this account's notice any more, so find out who is signed in now.
+    if (error instanceof ApiError && (error.status === 401 || error.status === 404)) void refresh();
+    setMarkError(userMessage(error));
+  };
+
   const markRead = async (id: string, focusItem: boolean) => {
-    setMarking(id);
+    if (inFlight.current.size === 0) lowest.current = Infinity;
+    inFlight.current.add(id);
+    setMarking(new Set(inFlight.current));
     setMarkError(null);
     try {
-      const read = (await post('/notifications/{notificationId}/read', undefined, { params: { notificationId: id } })) as Notification;
-      setState((s) => ({ ...s, items: s.items.map((n) => (n.id === id ? { ...n, read_at: read.read_at } : n)) }));
-      if (count !== null) setCount(Math.max(0, count - 1));
+      const { data, unreadCount } = await postNotification('/notifications/{notificationId}/read', undefined, { params: { notificationId: id } });
+      change((items) => items.map((n) => (n.id === id ? { ...n, read_at: (data as Notification).read_at } : n)));
+      if (unreadCount !== null) setCount((lowest.current = Math.min(lowest.current, unreadCount)));
+      // A list asked for before this mark would show the notice unread again: ask once more instead.
+      if (loading.current) void load(last.current);
       // The button goes away: keep the keyboard on the notice it belonged to.
-      if (focusItem) list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
+      if (focusItem) focusNotice(id);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) void refresh();
-      setMarkError(userMessage(error));
+      failedMark(error);
     } finally {
-      setMarking(null);
+      inFlight.current.delete(id);
+      setMarking(new Set(inFlight.current));
     }
   };
 
@@ -79,7 +126,7 @@ export function NotificationList() {
       {state.error ? (
         <>
           <Notice tone="error">{state.error}</Notice>
-          <Button variant="secondary" onClick={() => void load(state.items.length ? (state.next ?? undefined) : undefined)}>Try again</Button>
+          <Button variant="secondary" onClick={() => void load(last.current)}>Try again</Button>
         </>
       ) : null}
       {markError ? <Notice tone="error">{markError}</Notice> : null}
@@ -90,7 +137,7 @@ export function NotificationList() {
       ) : null}
       <ul className="directory-list wrap" ref={list}>
         {state.items.map((n) => {
-          const href = notificationHref(n, isDoctor);
+          const href = notificationHref(n, hasOtherSide);
           const unread = !n.read_at;
           return (
             <li key={n.id} data-id={n.id} tabIndex={-1} className="directory-card">
@@ -100,17 +147,17 @@ export function NotificationList() {
               <p className="muted small">{formatWhen(n.created_at)}</p>
               <div className="actions">
                 {href ? (
-                  <Link href={href} onClick={() => { if (unread) void markRead(n.id, false); }} aria-label={`View appointment: ${n.title}`}>View appointment</Link>
+                  <Link href={href} onClick={() => { if (unread) void markRead(n.id, false); }} aria-label={`View appointment: ${n.title}, ${formatWhen(n.created_at)}`}>View appointment</Link>
                 ) : null}
                 {unread ? (
-                  <Button variant="secondary" loading={marking === n.id} onClick={() => void markRead(n.id, true)} aria-label={`Mark as read: ${n.title}`}>Mark as read</Button>
+                  <Button variant="secondary" loading={marking.has(n.id)} onClick={() => void markRead(n.id, true)} aria-label={`Mark as read: ${n.title}, ${formatWhen(n.created_at)}`}>Mark as read</Button>
                 ) : null}
               </div>
             </li>
           );
         })}
       </ul>
-      {state.next && !state.error ? <Button variant="secondary" loading={state.loading} onClick={() => void load(state.next ?? undefined)}>Show more</Button> : null}
+      {state.next && !state.error ? <Button variant="secondary" loading={state.loading} onClick={() => void load({ cursor: state.next ?? undefined })}>Show more</Button> : null}
     </>
   );
 }

@@ -231,3 +231,51 @@ describe('account shell', () => {
     expect(screen.getByText(SESSION_ENDED)).toBeTruthy();
   });
 });
+
+describe('two windows and the unread count', () => {
+  const inbox = () => ({ 'GET /notifications': () => json(200, { success: true, data: [], meta: { next_cursor: null, unread_count: 2 }, message: null }) });
+
+  it('drops what it shows when another window signs in as someone else', async () => {
+    server.routes = { 'GET /auth/me': ok(account) };
+    await mount(<AccountShell><ProfileSummary /></AccountShell>);
+    expect(screen.getByText('Juan Testpatient')).toBeTruthy();
+    server.routes = { 'GET /auth/me': ok({ ...account, id: 'u2', profile: { first_name: 'Maria', middle_name: null, last_name: 'Testpatient' } }) };
+    const other = new BroadcastChannel('mediconnect-session');
+    await act(async () => { other.postMessage('changed'); await new Promise((r) => setTimeout(r, 50)); });
+    other.close();
+    expect(screen.queryByText('Juan Testpatient')).toBeNull();
+    expect(screen.getByText('Maria Testpatient')).toBeTruthy();
+  });
+
+  it('tells other windows when it signs out, and checks again when its window gets focus', async () => {
+    server.routes = { 'GET /auth/me': ok(account), 'POST /auth/logout': ok(null) };
+    const heard: unknown[] = [];
+    const other = new BroadcastChannel('mediconnect-session');
+    other.onmessage = (e) => heard.push(e.data);
+    await mount(<AccountShell><ProfileSummary /></AccountShell>);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(called('GET /auth/me')).toHaveLength(2);
+    expect(heard).toEqual([]);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign out' })); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    other.close();
+    expect(heard).toEqual(['changed']);
+  });
+
+  it('checks the session when the count is refused', async () => {
+    let signedIn = true;
+    server.routes = {
+      'GET /auth/me': () => (signedIn ? ok(account) : fail(401, 'Unauthenticated.'))(),
+      'GET /notifications': () => { signedIn = false; return fail(401, 'Unauthenticated.')(); },
+    };
+    await mount(<AccountShell><ProfileSummary /></AccountShell>);
+    await act(async () => {});
+    expect(screen.queryByText('Juan Testpatient')).toBeNull();
+  });
+
+  it('shows the count in the navigation', async () => {
+    server.routes = { 'GET /auth/me': ok(account), ...inbox() };
+    await mount(<AccountShell><ProfileSummary /></AccountShell>);
+    expect(await screen.findByRole('link', { name: 'Notifications (2 unread)' })).toBeTruthy();
+  });
+});

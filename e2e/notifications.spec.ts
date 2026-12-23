@@ -10,7 +10,7 @@ const note = (n: number, extra: object = {}) => ({
 });
 
 async function mockApi(page: Page, options: { items?: object[]; fail?: boolean } = {}) {
-  const state = { who: 'A' as 'A' | 'B' | null, fail: options.fail ?? false, items: options.items ?? [note(1), note(2, { read_at: '2026-12-20T02:00:00Z', data: {}, type: 'walkins.called', title: 'Your turn at the clinic' })], read: [] as string[] };
+  const state = { who: 'A' as 'A' | 'B' | null, fail: options.fail ?? false, items: options.items ?? [note(1), note(2, { read_at: '2026-12-20T02:00:00Z', data: {}, type: 'walkins.called', title: 'Your turn at the clinic' })], read: [] as string[], holdB: null as null | Promise<void> };
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
   await page.route(/\/api\/v1\/(auth|notifications)/, async (route) => {
@@ -24,9 +24,10 @@ async function mockApi(page: Page, options: { items?: object[]; fail?: boolean }
     if (path.endsWith('/read')) {
       const id = path.split('/')[2];
       state.read.push(id);
-      return ok({ ...note(1), id, read_at: '2026-12-21T00:00:00Z' });
+      return ok({ ...note(1), id, read_at: '2026-12-21T00:00:00Z' }, { unread_count: 0 });
     }
     if (state.fail) return no(500, 'Server error.');
+    if (state.who === 'B' && state.holdB) await state.holdB;
     const mine = state.who === 'A' ? state.items : [];
     const unread = mine.length ? 1 : 0;
     if (url.searchParams.get('cursor') === 'two') return ok([note(3, { title: 'Appointment moved' })], { next_cursor: null, unread_count: unread });
@@ -80,10 +81,14 @@ test('nothing of the previous person stays after an account switch or sign-out',
   await expect(page.getByRole('heading', { name: 'Appointment confirmed 1' })).toBeVisible();
 
   // Another account takes over the session in this browser; coming back to the tab re-checks.
+  // B's own list is held back, so only rebuilding for the new account can take A's notices away.
+  let answerB = () => {};
+  api.holdB = new Promise((resolve) => { answerB = resolve; });
   api.who = 'B';
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await expect(page.getByText('You have no notifications.')).toBeVisible();
   await expect(page.getByText('Appointment confirmed 1')).toHaveCount(0);
+  answerB();
+  await expect(page.getByText('You have no notifications.')).toBeVisible();
 
   api.who = 'A';
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -92,5 +97,17 @@ test('nothing of the previous person stays after an account switch or sign-out',
   await expect(page).toHaveURL(/\/sign-in$/);
   await expect(page.getByText('Appointment confirmed 1')).toHaveCount(0);
   await page.goBack();
+  await expect(page.getByText('Appointment confirmed 1')).toHaveCount(0);
+});
+
+test('a second window signing in as someone else clears the first', async ({ page, context }) => {
+  const api = await mockApi(page);
+  await page.goto('/account/notifications');
+  await expect(page.getByRole('heading', { name: 'Appointment confirmed 1' })).toBeVisible();
+  api.who = 'B';
+  // What the other window sends when who is signed in there changes; the first window stays in front.
+  const other = await context.newPage();
+  await other.goto('/terms');
+  await other.evaluate(() => new BroadcastChannel('mediconnect-session').postMessage('changed'));
   await expect(page.getByText('Appointment confirmed 1')).toHaveCount(0);
 });

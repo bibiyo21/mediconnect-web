@@ -387,6 +387,15 @@ describe('the server says whether a new payment can be started (6P-4)', () => {
     expect(screen.queryByLabelText('Payment method')).toBeNull();
   });
 
+  it('treats a refund closed with no money as none (D-10e)', async () => {
+    const closed = { status: 'CLOSED', reason_code: 'SERVICE_ISSUE', amount: { amount: 0, currency: 'PHP' } };
+    routes[PAYMENT] = [ok({ ...payment, status: 'FAILED', next_action: null, refund: closed, can_start_payment: true })];
+    view();
+    expect(await screen.findByText(/did not go through. Your appointment is not confirmed/)).toBeTruthy();
+    expect(screen.getByLabelText('Payment method')).toBeTruthy();
+    expect(screen.queryByText(/refund|₱0.00/i)).toBeNull();
+  });
+
   const asked = { ...payment, cancel_requested: true, next_action: null };
 
   it('says "You asked to cancel" from the server’s flag, also on a fresh load, and gets the link again', async () => {

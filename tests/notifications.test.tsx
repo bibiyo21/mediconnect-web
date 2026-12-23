@@ -56,6 +56,13 @@ describe('NotificationList', () => {
     expect(document.activeElement).toHaveProperty('dataset.id', 'a');
   });
 
+  it('shows the server’s generic text for a finished payment check and links to the visit', async () => {
+    api.getPage.mockResolvedValue(page([note('a', { type: 'payments.check_completed', title: 'Your payment check is complete', body: 'We finished checking your payment. Open the app for your booking.' })]));
+    show();
+    expect(await screen.findByText('Your payment check is complete')).toBeTruthy();
+    expect(screen.getByRole('link', { name: /View appointment/ }).getAttribute('href')).toBe('/account/appointments/v-a');
+  });
+
   it('says when there are none', async () => {
     api.getPage.mockResolvedValue(page([], null, 0));
     show();

@@ -45,8 +45,11 @@ function refundText({ status, amount }: NonNullable<Payment['refund']>): string 
   return `A refund of ${money} is recorded but not completed yet.`;
 }
 
+/** A refund that ended with no money (D-10e, `CLOSED`) is treated as none. */
+const moneyRefund = (p: Payment) => (p.refund && p.refund.status !== 'CLOSED' ? p.refund : null);
+
 /** Money that was received and is not kept for the visit: the server ranks such a payment below an open one. */
-const goingBack = (p: Payment) => !!p.refund && !['PATIENT_CANCELLATION', 'DOCTOR_CANCELLATION'].includes(p.refund.reason_code);
+const goingBack = (p: Payment) => !['PATIENT_CANCELLATION', 'DOCTOR_CANCELLATION', undefined].includes(moneyRefund(p)?.reason_code);
 
 /** A visit in one of these was confirmed by some other means, so "not confirmed" would be false. */
 const CONFIRMED_VISIT: AppointmentDetail['status'][] = ['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'COMPLETED'];
@@ -66,8 +69,9 @@ export function outcomeText(p: Payment, status: AppointmentDetail['status']): st
   if (p.status === 'EXPIRED') return 'The payment expired before it was completed.';
   if (p.status === 'CANCELLED') return 'The payment was cancelled.';
   const received = `We received your ${METHODS[p.method]} payment of ${formatFee(p.amount)}.`;
-  if (p.refund?.reason_code === 'PAYMENT_CANCELLED_BY_PAYER') return `${received} ${returnedText(p.refund, status)}`;
-  if (p.refund) return `${received} ${refundText(p.refund)}`;
+  const refund = moneyRefund(p);
+  if (refund?.reason_code === 'PAYMENT_CANCELLED_BY_PAYER') return `${received} ${returnedText(refund, status)}`;
+  if (refund) return `${received} ${refundText(refund)}`;
   if (status === 'CONFIRMED') return `${received} Your appointment is confirmed.`;
   if (status === 'CANCELLED') return `${received} The appointment is cancelled. Contact the clinic about a refund.`;
   if (status === 'PENDING_PAYMENT' || status === 'EXPIRED') return `${received} The appointment is not confirmed. Contact the clinic.`;
@@ -268,7 +272,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
       ) : null}
       {current && !reviewing ? <p role="status">{outcomeText(current, a.status)}</p> : null}
       {reviewing ? <p role="status">{UNDER_REVIEW}</p> : null}
-      {current && !open && current.id === gaveUp && !current.refund ? <p role="status">{GIVEN_UP}</p> : null}
+      {current && !open && current.id === gaveUp && !moneyRefund(current) ? <p role="status">{GIVEN_UP}</p> : null}
       {unavailable ? <p role="status">{UNAVAILABLE}</p> : null}
       {current && open ? (
         <>

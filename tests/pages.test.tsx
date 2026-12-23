@@ -45,7 +45,7 @@ describe('home page features', () => {
     expect(phase('Search by HMO and time')).toBe('Available now');
     expect(phase('Use your HMO')).toBe('Available now');
     expect(phase('Book an appointment')).toBe('Available now');
-    expect(phase('Join a clinic queue')).toBe('Planned');
+    expect(phase('Join a clinic queue')).toBe('Ready for the app launch');
     expect(phase('Consult online')).toBe('Planned');
     cleanup();
   });

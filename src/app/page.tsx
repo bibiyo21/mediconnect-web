@@ -12,7 +12,7 @@ import { BOOKING_STATUS } from '@/lib/directory';
 const FEATURES = [
   { icon: 'find-a-doctor', title: 'Search by HMO and time', body: 'Filter doctors by the HMO they accept and by open in-person times. This is not a promise of coverage.', phase: 'Available now' },
   { icon: 'book-appointment', title: 'Book an appointment', body: 'Reserve a clinic visit, with no double booking.', phase: 'Available now' },
-  { icon: 'hospitals-clinics', title: 'Join a clinic queue', body: 'Register as a walk-in and follow your place in line.', phase: 'Planned' },
+  { icon: 'hospitals-clinics', title: 'Join a clinic queue', body: 'Register as a walk-in and follow your place in line.', phase: 'Ready for the app launch' },
   { icon: 'video-consultation', title: 'Consult online', body: 'Private video rooms that fall back to audio on a weak connection.', phase: 'Planned' },
   { icon: 'hmo-coverage', title: 'Use your HMO', body: 'Save your HMO card and choose it when you book. Coverage is confirmed by the clinic, never assumed.', phase: 'Available now' },
   { icon: 'family-dependents', title: 'Care for your family', body: 'Manage your children’s and parents’ profiles from one account.', phase: 'Ready for the app launch' },

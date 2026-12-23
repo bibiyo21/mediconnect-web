@@ -122,7 +122,7 @@ const routes = [
 ];
 
 // The browser calls search directly (the backend allows the site's origin the same way, config/cors.php).
-const cors = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Headers': 'Accept, Content-Type', Vary: 'Origin' };
+const cors = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Headers': 'Accept, Content-Type, X-Account-Id', Vary: 'Origin' };
 
 createServer((req, res) => {
   const url = new URL(req.url ?? '/', `http://localhost:${PORT}`);

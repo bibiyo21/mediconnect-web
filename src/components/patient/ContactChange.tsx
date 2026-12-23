@@ -10,12 +10,12 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button, Notice, TextField, useFocusFirstError } from '@/components/ui';
 import { ApiError, post, put, serverFieldErrors, SignInChanged, userMessage } from '@/lib/api';
 import { outcomeUnknown } from '@/lib/appointments';
-import { useSession } from '@/lib/session';
+import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 import { codeError, contactBody, mobileError, RESEND_SECONDS, type Errors } from '@/lib/validation';
 
 export type ContactKind = 'email' | 'mobile';
 
-export const CONTACT_UNKNOWN = 'We could not confirm whether it was changed. Check what your account shows below before trying again.';
+export const CONTACT_UNKNOWN = 'We could not confirm whether it was changed. Check what your account shows above before trying again.';
 
 export function ContactChange({ kind }: { kind: ContactKind }) {
   const { account, refresh } = useSession();
@@ -33,6 +33,11 @@ export function ContactChange({ kind }: { kind: ContactKind }) {
   const [resent, setResent] = useState(false);
   const [wait, setWait] = useState(0);
   const [busy, setBusy] = useState(false);
+  // The change was sent and got no answer.
+  const [unsure, setUnsure] = useState(false);
+  // It was saved after all, as the account read again shows (only an email address is shown whole).
+  const saved = unsure && kind === 'email' && current?.toLowerCase() === contact.trim().toLowerCase();
+  const shown = saved ? 'done' : step;
   const form = useFocusFirstError(errors);
   const heading = useRef<HTMLHeadingElement>(null);
   const firstStep = useRef(true);
@@ -40,7 +45,7 @@ export function ContactChange({ kind }: { kind: ContactKind }) {
   useEffect(() => {
     if (firstStep.current) firstStep.current = false;
     else heading.current?.focus();
-  }, [step]);
+  }, [shown]);
 
   useEffect(() => {
     if (wait <= 0) return;
@@ -49,6 +54,7 @@ export function ContactChange({ kind }: { kind: ContactKind }) {
   }, [wait]);
 
   const go = (next: typeof step) => {
+    setUnsure(false);
     setErrors({});
     setFormError(null);
     setResent(false);
@@ -75,9 +81,10 @@ export function ContactChange({ kind }: { kind: ContactKind }) {
 
   const fields = { email: 'contact', mobile: 'contact', current_password: 'current_password' };
   const body = () => (kind === 'email' ? { email: contact.trim() } : contactBody(contact));
+  const limit = () => ({ signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 
   const requestCode = async () => {
-    const sent = await post('/auth/contact/otp', { ...body(), current_password: password });
+    const sent = await post('/auth/contact/otp', { ...body(), current_password: password }, limit());
     setChallenge({ id: sent.challenge_id, destination: sent.destination_masked });
     setCode('');
     verified.current = null;
@@ -109,16 +116,18 @@ export function ContactChange({ kind }: { kind: ContactKind }) {
     void run(async () => {
       const key = `${challenge!.id}:${code.trim()}`;
       if (verified.current?.for !== key) {
-        const data = await post('/auth/otp/verify', { challenge_id: challenge!.id, code: code.trim() });
+        const data = await post('/auth/otp/verify', { challenge_id: challenge!.id, code: code.trim() }, limit());
         verified.current = { for: key, token: data.verification_token };
       }
       try {
-        await put('/auth/contact', { ...body(), verification_token: verified.current.token });
+        await put('/auth/contact', { ...body(), verification_token: verified.current.token }, limit());
       } catch (error) {
         if (error instanceof ApiError && 'verification_token' in error.errors) verified.current = null;
         if (!outcomeUnknown(error) || error instanceof SignInChanged) throw error;
         // It may have been saved: show what the server has now.
         await refresh();
+        setPassword('');
+        setUnsure(true);
         setFormError(CONTACT_UNKNOWN);
         return;
       }
@@ -137,8 +146,8 @@ export function ContactChange({ kind }: { kind: ContactKind }) {
   return (
     <div className="wrap">
       <h1>Your {noun}</h1>
-      <p className="muted">On your account now: {current ?? 'none'}. You sign in with it.</p>
-      {step === 'done' ? (
+      <p className="muted">On your account now: {current ? `${current}. You sign in with it.` : 'none.'}</p>
+      {shown === 'done' ? (
         <>
           <h2 ref={heading} tabIndex={-1}>Your {noun} was changed</h2>
           <p>Your other devices were signed out.</p>
@@ -165,7 +174,8 @@ export function ContactChange({ kind }: { kind: ContactKind }) {
               <TextField label="6-digit code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} error={errors.code} onChange={(e) => setCode(e.target.value)} />
               {errors.current_password ? <p className="field-error" role="alert">{errors.current_password}</p> : null}
               <div className="actions">
-                <Button type="submit" loading={busy}>{busy ? 'Saving…' : `Save new ${noun}`}</Button>
+                {/* A mobile number is shown masked, so only the person can tell whether it was saved. */}
+                {unsure && kind === 'mobile' ? <Link className="button" href="/account">Check your account</Link> : <Button type="submit" loading={busy}>{busy ? 'Saving…' : `Save new ${noun}`}</Button>}
                 <Button type="button" variant="secondary" disabled={busy || wait > 0} onClick={resend}>{wait > 0 ? `Send a new code (in ${wait} s)` : 'Send a new code'}</Button>
                 <Button type="button" variant="secondary" disabled={busy} onClick={() => go('request')}>Change what you entered</Button>
               </div>

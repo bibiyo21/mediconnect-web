@@ -81,7 +81,7 @@ export function cancellationOutcome(preview: CancellationPreview, fee: { amount:
  */
 export function keepsKey(error: unknown): boolean {
   if (!(error instanceof ApiError)) return true;
-  return error.status >= 500 || [401, 419, 429].includes(error.status) || error.code === 'CONCURRENT_MODIFICATION' || error.code === 'IDEMPOTENCY_IN_PROGRESS';
+  return error.status >= 500 || [401, 419, 429].includes(error.status) || error.code === 'CONCURRENT_MODIFICATION' || error.code === 'IDEMPOTENCY_IN_PROGRESS' || error.code === 'SESSION_UNCONFIRMED';
 }
 
 /** True when we cannot know if the server did the work. */

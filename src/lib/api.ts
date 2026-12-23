@@ -64,6 +64,24 @@ const stillSignIn = (number: number) => {
   if (number !== signIn) throw new SignInChanged();
 };
 
+/** What lib/session.tsx knows about who is signed in here. */
+export interface SessionCheck {
+  /** The last confirmed account, sent as X-Account-Id: a safety check, never a sign-in. Null: leave it out. */
+  account: () => string | null;
+  /** Nothing when the request may go now; a write waits for a running session check, any request for the cover. */
+  confirm: (write: boolean) => Promise<void> | undefined;
+  /** The server says another account is signed in (409 ACCOUNT_CHANGED). */
+  changed: () => void;
+}
+
+let session: SessionCheck | null = null;
+export const setSessionCheck = (check: SessionCheck | null) => {
+  session = check;
+};
+
+/** The check failed, so nothing was sent. Not an unknown outcome: the request never left. */
+export const notConfirmed = () => new ApiError(0, 'We could not confirm who is signed in, so nothing was sent. Check your connection and try again.', {}, 'SESSION_UNCONFIRMED');
+
 type Envelope<T> = { data?: T; meta?: { next_cursor?: string | null; unread_count?: number }; message?: string; errors?: Record<string, string[]>; code?: string; reason_code?: string };
 
 /** Returns the envelope; throws ApiError for any refusal. Network failures reject as they are. */
@@ -78,8 +96,24 @@ async function request<T>(url: string, init: RequestInit): Promise<Envelope<T>> 
   let response: Response;
   let body: Envelope<T> | null;
   try {
-    response = await fetch(url, { ...init, signal: controller.signal, credentials: 'include', cache: 'no-store' });
-    body = (await response.json().catch(() => null)) as Envelope<T> | null;
+    const path = new URL(url).pathname;
+    // Not on the check itself (it must be able to learn who is signed in) or the CSRF cookie.
+    const exempt = path.endsWith('/auth/me') || path.endsWith('/sanctum/csrf-cookie');
+    let headers = init.headers as Record<string, string> | undefined;
+    if (!exempt && session) {
+      // Signing out is never held back: the header already stops it from ending somebody else's session.
+      const wait = session.confirm((init.method ?? 'GET') !== 'GET' && !path.endsWith('/auth/logout'));
+      if (wait) await wait;
+      stillSignIn(number);
+      const account = session.account();
+      if (account) headers = { ...headers, 'X-Account-Id': account };
+    }
+    response = await fetch(url, { ...init, headers, signal: controller.signal, credentials: 'include', cache: 'no-store' });
+    body = (await response.json().catch((error) => {
+      // Cut off by a time limit or a sign-in change is not an empty answer.
+      if (controller.signal.aborted) throw error;
+      return null;
+    })) as Envelope<T> | null;
   } catch (error) {
     stillSignIn(number);
     throw error;
@@ -88,6 +122,10 @@ async function request<T>(url: string, init: RequestInit): Promise<Envelope<T>> 
     init.signal?.removeEventListener('abort', stop);
   }
   stillSignIn(number);
+  if (response.status === 409 && body?.code === 'ACCOUNT_CHANGED') {
+    session?.changed();
+    throw new SignInChanged();
+  }
   if (!response.ok) throw new ApiError(response.status, body?.message ?? 'The request failed.', body?.errors, body?.code, body?.reason_code);
   return body ?? {};
 }
@@ -161,18 +199,18 @@ type PatchPath = { [P in keyof paths]: paths[P] extends { patch: object } ? P : 
 type PatchBody<P extends PatchPath> = paths[P] extends { patch: { requestBody?: { content: { 'application/json': infer B } } } } ? B : never;
 
 export function patch<P extends PatchPath>(path: P, body: PatchBody<P>, options: CallOptions = {}): Promise<unknown> {
-  return write('PATCH', urlFor(path, options), body).then((r) => r.data);
+  return write('PATCH', urlFor(path, options), body, undefined, options.signal).then((r) => r.data);
 }
 
 type PutPath = { [P in keyof paths]: paths[P] extends { put: object } ? P : never }[keyof paths];
 type PutBody<P extends PutPath> = paths[P] extends { put: { requestBody?: { content: { 'application/json': infer B } } } } ? B : never;
 
 export function put<P extends PutPath>(path: P, body: PutBody<P>, options: CallOptions = {}): Promise<unknown> {
-  return write('PUT', urlFor(path, options), body).then((r) => r.data);
+  return write('PUT', urlFor(path, options), body, undefined, options.signal).then((r) => r.data);
 }
 
 export function del<P extends DeletePath>(path: P, options: CallOptions = {}): Promise<unknown> {
-  return write('DELETE', urlFor(path, options), undefined).then((r) => r.data);
+  return write('DELETE', urlFor(path, options), undefined, undefined, options.signal).then((r) => r.data);
 }
 
 /** A message that is safe to show: never server internals. */

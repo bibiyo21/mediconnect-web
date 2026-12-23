@@ -28,7 +28,7 @@ async function endSession(): Promise<boolean> {
 
 export function SignInForm() {
   const router = useRouter();
-  const { status, notice, refresh, cancelCheck } = useSession();
+  const { status, notice, refresh, cancelCheck, announce } = useSession();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [challengeId, setChallengeId] = useState<string | null>(null);
@@ -68,6 +68,7 @@ export function SignInForm() {
       setChallengeId(data.mfa_challenge_id);
       return;
     }
+    announce();
     if (data.mfa.setup_required) {
       // The server has opened a session limited to MFA setup, which this site cannot do: close it.
       const closed = await endSession();

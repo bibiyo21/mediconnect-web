@@ -6,7 +6,7 @@
  * what the server says about the payments of their upcoming visits.
  */
 import Link from 'next/link';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Notice, PageState } from '@/components/ui';
 import { ApiError, get, getPage } from '@/lib/api';
 import { formatWhen, STATUS_LABELS, type Appointment, type Payment } from '@/lib/appointments';
@@ -39,8 +39,11 @@ export function PaymentReturn() {
   return <Payments key={account?.id} />;
 }
 
-async function readPayments(signal: AbortSignal): Promise<{ rows: Row[]; unread: number }> {
-  const page = await getPage('/appointments', { query: { from: new Date().toISOString() }, signal });
+/** A visit that began while the person was paying must still be found. */
+const LOOK_BACK_MS = 24 * 60 * 60 * 1000;
+
+async function readPayments(signal: AbortSignal): Promise<{ rows: Row[]; unread: number; leftOut: boolean }> {
+  const page = await getPage('/appointments', { query: { from: new Date(Date.now() - LOOK_BACK_MS).toISOString() }, signal });
   const due = (page.data as Appointment[])
     .filter((a) => a.payer_type === 'SELF_PAY' && a.fee.amount > 0 && ORDER.includes(a.status))
     .sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status));
@@ -55,11 +58,25 @@ async function readPayments(signal: AbortSignal): Promise<{ rows: Row[]; unread:
       return null;
     }
   }));
-  return { rows: rows.filter((r): r is Row => r !== null), unread };
+  return { rows: rows.filter((r): r is Row => r !== null), unread, leftOut: due.length > CHECKED || page.nextCursor !== null };
 }
 
 function Payments() {
   const { loaded, reload, retry } = useAccountData(readPayments);
+  const [checking, setChecking] = useState(false);
+  const [checkedAt, setCheckedAt] = useState<string | null>(null);
+
+  const again = async () => {
+    setChecking(true);
+    await reload();
+    setChecking(false);
+    setCheckedAt(new Intl.DateTimeFormat('en-PH', { timeStyle: 'medium' }).format(new Date()));
+  };
+
+  // What a provider adds to the return address is not read, so it need not stay in the address bar and history.
+  useEffect(() => {
+    if (window.location.search || window.location.hash) window.history.replaceState(window.history.state, '', window.location.pathname);
+  }, []);
 
   useEffect(() => {
     const back = () => {
@@ -72,7 +89,7 @@ function Payments() {
   return (
     <div className="wrap">
       <h1>{TITLE}</h1>
-      <p className="muted">This is what MediConnect has received for your upcoming visits. A payment can take a few minutes to arrive.</p>
+      <p className="muted">This is what MediConnect has received for your recent and upcoming visits. A payment can take a few minutes to arrive.</p>
       {loaded.state === 'loading' ? <p role="status" className="muted">Checking your payments…</p> : null}
       {loaded.state === 'error' ? (
         <>
@@ -83,22 +100,24 @@ function Payments() {
       {loaded.state === 'ready' ? (
         <>
           {loaded.stale || loaded.data.unread ? <Notice tone="error">We could not check every payment just now. Do not pay again until you can see yours.</Notice> : null}
-          {loaded.data.rows.length === 0 && !loaded.data.unread ? <p className="empty">We found no payment for your upcoming visits.</p> : null}
+          {loaded.data.rows.length === 0 && !loaded.data.unread ? <p className="empty">We found no payment for your upcoming visits. If you paid from another account, sign in with that account. Do not pay again before you have checked.</p> : null}
+          <p>{loaded.data.leftOut ? `We checked ${CHECKED} of your visits only. ` : ''}Older payments are not shown here. If yours is not here, open My appointments. Do not pay again before you have checked.</p>
           <ul className="directory-list">
             {loaded.data.rows.map(({ appointment: a, payment }) => (
               <li key={a.id} className="directory-card">
                 <h2>{formatWhen(a.starts_at, a.timezone)}</h2>
                 <p>{a.doctor.display_name} · {a.service.name}</p>
-                <p role="status">{payment.under_review ? UNDER_REVIEW : outcomeText(payment, payment.appointment_status)}</p>
+                <p role="status">{payment.under_review ? UNDER_REVIEW : outcomeText(payment, payment.appointment_status)}{!payment.under_review && payment.status === 'PENDING' ? ' If you have paid, do not pay again.' : ''}</p>
                 <p className="muted">Visit: {STATUS_LABELS[payment.appointment_status]}</p>
                 <Link href={`/account/appointments/${a.id}`}>Open this visit<span className="sr-only">: {formatWhen(a.starts_at, a.timezone)}</span></Link>
               </li>
             ))}
           </ul>
           <div className="actions">
-            <Button variant="secondary" onClick={() => void reload()}>Check again</Button>
+            <Button variant="secondary" loading={checking} onClick={() => void again()}>{checking ? 'Checking…' : 'Check again'}</Button>
             <Link href="/account/appointments">My appointments</Link>
           </div>
+          {checkedAt ? <p role="status" className="muted">Last checked at {checkedAt}.</p> : null}
         </>
       ) : null}
     </div>

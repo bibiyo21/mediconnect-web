@@ -39,7 +39,7 @@ type Step = 'contact' | 'code' | 'details';
  */
 export function RegisterForm() {
   const router = useRouter();
-  const { status, refresh, clearNotice, cancelCheck } = useSession();
+  const { status, refresh, clearNotice, cancelCheck, announce } = useSession();
   const [step, setStep] = useState<Step>('contact');
   const [contact, setContact] = useState('');
   const [challenge, setChallenge] = useState<{ id: string; destination: string } | null>(null);
@@ -160,6 +160,7 @@ export function RegisterForm() {
         accept_privacy_notice_version: LEGAL_VERSIONS.privacyNotice,
         accept_terms_version: LEGAL_VERSIONS.terms,
       });
+      announce();
       // Signed in: the effect above moves to the account page.
       const result = await refresh();
       if (result !== 'signedIn') setCreated(true);

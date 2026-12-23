@@ -212,11 +212,12 @@ test('payment return: shows the server’s state, then the empty state', async (
   let visits = [visit];
   await page.route(/\/api\/v1\/appointments(\/|\?|$)/, (route) => route.fulfill(json(route.request().url().includes('/payment') ? payment : visits)));
   await page.goto('/payments/return?status=paid');
-  await expect(page.getByText('Your GCash payment of ₱650.00 is not confirmed yet.')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('Your GCash payment of ₱650.00 is not confirmed yet. If you have paid, do not pay again.')).toBeVisible({ timeout: 15_000 });
   await checkPage(page, 'Your payment');
   visits = [];
   await page.getByRole('button', { name: 'Check again' }).press('Enter');
-  await expect(page.getByText('We found no payment for your upcoming visits.')).toBeVisible();
+  await expect(page.getByText(/We found no payment for your upcoming visits\. If you paid from another account/)).toBeVisible();
+  await expect(page.getByText(/Older payments are not shown here/)).toBeVisible();
   await checkPage(page, 'Your payment');
 });
 
@@ -227,13 +228,41 @@ test('payment return says when it cannot load', async ({ page }) => {
   await checkPage(page, 'Your payment');
 });
 
-test('another window changing who is signed in covers the form while the check fails', async ({ page }) => {
-  await mockApi(page);
+const toldChanged = (page: Page) => page.evaluate(() => { new BroadcastChannel('mediconnect-session').postMessage('changed'); });
+const openProfile = async (page: Page) => {
+  const api = await mockApi(page);
   await page.goto('/account/profile');
   await expect(page.getByLabel('First name')).toHaveValue('Juan', { timeout: 15_000 });
-  await page.route(/\/api\/v1\/auth\/me$/, (route) => route.fulfill({ status: 503, headers, json: { success: false, message: 'down' } }));
-  await page.evaluate(() => { new BroadcastChannel('mediconnect-session').postMessage('changed'); });
-  await expect(page.getByText(/We could not load your account/)).toBeVisible();
-  await expect(page.getByLabel('First name')).toHaveCount(0);
-  await checkPage(page, 'My account');
+  return api;
+};
+
+test('another window changing who is signed in covers the form; the same person gets it back', async ({ page }) => {
+  await openProfile(page);
+  await page.getByLabel('First name').fill('Half typed');
+  const me = /\/api\/v1\/auth\/me$/;
+  await page.route(me, (route) => route.fulfill({ status: 503, headers, json: { success: false, message: 'down' } }));
+  await toldChanged(page);
+  await expect(page.getByText(/We could not check who is signed in/)).toBeVisible();
+  await expect(page.getByLabel('First name')).toBeHidden();
+  await checkPage(page, 'Checking your sign-in');
+  await page.unroute(me);
+  await page.getByRole('button', { name: 'Try again' }).press('Enter');
+  await expect(page.getByLabel('First name')).toHaveValue('Half typed');
+});
+
+test('a save names the account, and 409 ACCOUNT_CHANGED shows the next person their own page', async ({ page }) => {
+  await openProfile(page);
+  const sent: (string | undefined)[] = [];
+  await page.route(/\/api\/v1\/patients\/me$/, (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    sent.push(route.request().headers()['x-account-id']);
+    return route.fulfill({ status: 409, headers, json: { success: false, message: 'Refused.', code: 'ACCOUNT_CHANGED' } });
+  });
+  await page.route(/\/api\/v1\/auth\/me$/, (route) => route.fulfill(json({ ...account, id: '01a1ed01-0000-7000-8000-00000000u002' })));
+  await page.getByLabel('House number and street').fill('1 Test Street');
+  await page.getByLabel('City or municipality').fill('Makati');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByLabel('City or municipality')).toHaveValue('');
+  await expect(page.getByText('Your details were saved.')).toHaveCount(0);
+  expect(sent).toEqual([account.id]);
 });

@@ -30,7 +30,7 @@ export function AccountShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     // A deep link comes back after sign-in; signing out on purpose does not.
     // Only from an account page: this shell can see the new path before it unmounts, and must not redirect twice.
-    if (status === 'signedOut' && pathname.startsWith('/account')) router.replace((notice === null || notice === SESSION_ENDED) && pathname !== '/account' ? signInHref(pathname) : '/sign-in');
+    if (status === 'signedOut' && pathname.startsWith('/account')) router.replace((notice === null || notice === SESSION_ENDED) && pathname !== '/account' ? signInHref(window.location.search === '?kind=mobile' ? `${pathname}?kind=mobile` : pathname) : '/sign-in');
   }, [status, notice, pathname, router]);
 
   if (status === 'unavailable') return <PageState title="My account" message="We could not load your account. Check your connection and try again." onRetry={() => void refresh()} />;

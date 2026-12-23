@@ -5,7 +5,8 @@
  * (signed in) or 401 (signed out, or an account that still owes MFA setup).
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ApiError, fetchAccount, post, startSignIn, type Account } from './api';
+import { PageState } from '@/components/ui';
+import { ApiError, fetchAccount, notConfirmed, post, setSessionCheck, SignInChanged, startSignIn, type Account } from './api';
 
 export type SessionStatus = 'loading' | 'signedOut' | 'signedIn' | 'unavailable';
 
@@ -25,6 +26,8 @@ interface SessionValue {
   cancelCheck: () => void;
   /** Throws when the server could not end the session: the cookie is HttpOnly, so only the server can. */
   signOut: () => Promise<void>;
+  /** The server accepted a sign-in: tell other windows now, not after the check, which may fail. */
+  announce: () => void;
   /** The server has already ended the session (account deletion): show signed out, with why. */
   endSession: (notice: string) => void;
 }
@@ -38,11 +41,49 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const inFlight = useRef<AbortController | null>(null);
   const newest = useRef<Promise<SessionStatus> | null>(null);
 
+  // Another window of this browser shares the session cookie, so it must hear when who is signed in changes
+  // here (A signs out, B signs in). Only a signal is sent, never who it is.
+  const channel = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const opened = (channel.current = new BroadcastChannel('mediconnect-session'));
+    return () => {
+      opened.close();
+      channel.current = null;
+    };
+  }, []);
+
   // Who the server last said is signed in here (undefined: not known). A change starts a new sign-in number.
   const who = useRef<string | null | undefined>(undefined);
-  const became = useCallback((id: string | null) => {
-    if (who.current !== undefined && who.current !== id) startSignIn();
+  const became = useCallback((id: string | null, quiet = false) => {
+    if (who.current !== undefined && who.current !== id) {
+      startSignIn();
+      // Not when another window told us: an echo would cover the window where somebody has just signed in.
+      if (!quiet) channel.current?.postMessage('changed');
+    }
     who.current = id;
+  }, []);
+
+  const announce = useCallback(() => {
+    channel.current?.postMessage('changed');
+    if (who.current) startSignIn();
+    who.current = undefined;
+  }, []);
+
+  // The cover: the page stays mounted, hidden and unusable, until the check says whose it is.
+  const [cover, setCover] = useState<'checking' | 'failed' | null>(null);
+  const lifted = useRef<{ promise: Promise<void>; done: () => void } | null>(null);
+  // Goes up when the covered page turns out to be somebody else's: everything on it is built again.
+  const [page, setPage] = useState(0);
+  const running = useRef<Promise<SessionStatus> | null>(null);
+  const failed = useRef(false);
+
+  const uncover = useCallback(() => {
+    const held = lifted.current;
+    if (!held) return;
+    lifted.current = null;
+    setCover(null);
+    held.done();
   }, []);
 
   // A replaced request is aborted, not just ignored: a late answer would still set its cookies.
@@ -50,6 +91,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     latest.current += 1;
     inFlight.current?.abort();
     newest.current = null;
+    running.current = null;
   }, []);
 
   const refresh = useCallback((): Promise<SessionStatus> => {
@@ -58,10 +100,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const controller = (inFlight.current = new AbortController());
     // A timer, not AbortSignal.any: Safari before 17.4 lacks it.
     const limit = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    if (lifted.current) setCover('checking');
     const check = (async (): Promise<SessionStatus> => {
       let next: { status: SessionStatus; account: Account | null };
       try {
-        next = { status: 'signedIn', account: await fetchAccount(controller.signal) };
+        const account = await fetchAccount(controller.signal);
+        // An answer without an account says nothing.
+        if (!account?.id) throw new Error('No account in the answer.');
+        next = { status: 'signedIn', account };
       } catch (error) {
         next = { status: error instanceof ApiError && error.status === 401 ? 'signedOut' : 'unavailable', account: null };
       } finally {
@@ -69,7 +115,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
       // Replaced: whoever awaits this one gets the newer check's answer.
       if (turn !== latest.current) return newest.current ?? next.status;
-      if (next.status !== 'unavailable') became(next.account?.id ?? null);
+      running.current = null;
+      failed.current = next.status === 'unavailable';
+      if (next.status === 'unavailable') {
+        if (lifted.current) setCover('failed');
+      } else {
+        const id = next.account?.id ?? null;
+        const covered = lifted.current !== null;
+        if (covered && who.current !== id) setPage((n) => n + 1);
+        became(id, covered);
+      }
       setState((prev) => {
         // A passing network or server error changes nothing once the answer is known:
         // it neither ends a working session nor takes away a half-filled form.
@@ -77,11 +132,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const notice = next.status === 'signedIn' ? null : prev.status === 'signedIn' ? SESSION_ENDED : prev.notice;
         return { ...next, notice };
       });
+      if (next.status !== 'unavailable') uncover();
       return next.status;
     })();
     newest.current = check;
+    running.current = check;
     return check;
-  }, [cancelCheck, became]);
+  }, [cancelCheck, became, uncover]);
 
   const signOut = useCallback(async () => {
     try {
@@ -93,13 +150,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     cancelCheck();
     became(null);
     setState({ status: 'signedOut', account: null, notice: SIGNED_OUT });
-  }, [cancelCheck, became]);
+    uncover();
+  }, [cancelCheck, became, uncover]);
 
   const endSession = useCallback((notice: string) => {
     cancelCheck();
     became(null);
     setState({ status: 'signedOut', account: null, notice });
-  }, [cancelCheck, became]);
+    uncover();
+  }, [cancelCheck, became, uncover]);
 
   const clearNotice = useCallback(() => setState((prev) => (prev.notice ? { ...prev, notice: null } : prev)), []);
 
@@ -119,52 +178,77 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const { status } = state;
-  const identity = state.status === 'signedIn' ? (state.account?.id ?? null) : state.status === 'signedOut' ? null : undefined;
-  // Another window of this browser shares the session cookie, so it must hear when who is signed in changes
-  // here (A signs out, B signs in) and drop what it holds. Only a signal is sent, never who it is.
-  const channel = useRef<BroadcastChannel | null>(null);
-  const known = useRef<string | null | undefined>(undefined);
+  // Another window, or the server (409), says who is signed in changed. A page that is up is covered until
+  // the check answers; if it fails the cover stays ("Try again"), unlike a focus or tab-return check.
+  const statusNow = useRef(status);
   useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') return;
-    const opened = (channel.current = new BroadcastChannel('mediconnect-session'));
-    return () => {
-      opened.close();
-      channel.current = null;
-    };
-  }, []);
-  useEffect(() => {
-    if (identity === undefined) return;
-    if (known.current !== undefined && known.current !== identity) channel.current?.postMessage('changed');
-    known.current = identity;
-  }, [identity]);
-  // Only a signed-in or covered window holds anything to drop, and a check while signed out could replace a sign-in.
-  const covered = useRef(false);
-  useEffect(() => {
-    if (status === 'signedIn' || status === 'signedOut') covered.current = false;
-    if (status !== 'signedIn' && !covered.current) return;
-    const check = () => void refresh();
-    // Another window says who is signed in changed: cover the page until the check answers. A check that fails
-    // leaves it covered ("Try again"), unlike a focus or tab-return check, which keeps the page.
-    const changed = () => {
-      covered.current = true;
-      startSignIn();
+    statusNow.current = status;
+  }, [status]);
+  const changed = useCallback(() => {
+    if (statusNow.current === 'signedIn') {
+      if (!lifted.current) {
+        let done!: () => void;
+        lifted.current = { promise: new Promise<void>((resolve) => (done = resolve)), done };
+      }
+    } else {
       who.current = undefined;
-      // The other window already told everyone: no echo.
-      known.current = undefined;
-      setState((prev) => ({ status: 'loading', account: null, notice: prev.status === 'signedIn' ? SESSION_ENDED : prev.notice }));
-      void refresh();
-    };
+    }
+    void refresh();
+  }, [refresh]);
+
+  // Before the pages' own effects can send anything on a rebuild; the first check is exempt.
+  useEffect(() => {
+    setSessionCheck({
+      account: () => (lifted.current ? null : (who.current ?? null)),
+      confirm: (write) => {
+        const mine = who.current;
+        const covered = lifted.current;
+        const unsure = running.current !== null || failed.current;
+        if (!covered && !(write && typeof mine === 'string' && unsure)) return undefined;
+        return (async () => {
+          if (write) {
+            if (!running.current) void refresh();
+            while (running.current) await running.current;
+            if (failed.current || lifted.current) throw notConfirmed();
+          } else {
+            await covered?.promise;
+          }
+          if (who.current !== mine) throw new SignInChanged();
+        })();
+      },
+      changed,
+    });
+    return () => setSessionCheck(null);
+  }, [refresh, changed]);
+
+  useEffect(() => {
+    // Not while signed out: a check then could replace the session a sign-in is about to use.
+    if (status === 'signedOut') return;
+    const check = () => void refresh();
     const opened = channel.current;
-    window.addEventListener('focus', check);
+    if (status === 'signedIn') window.addEventListener('focus', check);
     opened?.addEventListener('message', changed);
     return () => {
       window.removeEventListener('focus', check);
       opened?.removeEventListener('message', changed);
     };
-  }, [status, refresh]);
+  }, [status, refresh, changed]);
 
-  const value = useMemo(() => ({ ...state, refresh, signOut, endSession, clearNotice, cancelCheck }), [state, refresh, signOut, endSession, clearNotice, cancelCheck]);
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  const value = useMemo(() => ({ ...state, refresh, signOut, announce, endSession, clearNotice, cancelCheck }), [state, refresh, signOut, announce, endSession, clearNotice, cancelCheck]);
+  return (
+    <Ctx.Provider value={value}>
+      {cover ? (
+        <PageState
+          title="Checking your sign-in"
+          message={cover === 'failed' ? 'We could not check who is signed in. Nothing is shown or saved until we can.' : 'Checking who is signed in…'}
+          onRetry={cover === 'failed' ? () => void refresh() : undefined}
+        />
+      ) : null}
+      <div key={page} hidden={cover !== null} inert={cover !== null} style={cover ? undefined : { display: 'contents' }}>
+        {children}
+      </div>
+    </Ctx.Provider>
+  );
 }
 
 export function useSession(): SessionValue {

@@ -26,6 +26,8 @@ export function ProfileSummary() {
       </dl>
       <div className="actions">
         <Link className="button" href="/account/profile">Edit your details</Link>
+        <Link href="/account/contact">{account.email ? 'Change email address' : 'Add an email address'}</Link>
+        <Link href="/account/contact?kind=mobile">{account.mobile_masked ? 'Change mobile number' : 'Add a mobile number'}</Link>
         <Link href="/account/delete">Delete my account</Link>
       </div>
     </>

@@ -62,6 +62,7 @@ const PAGES = [
   ['/account/phone-alerts', 'Phone alerts'],
   ['/account/family', 'Family members'],
   ['/account/delete', 'Delete your account'],
+  ['/account/contact', 'Your email address'],
 ] as const;
 
 for (const [path] of PAGES) {
@@ -161,4 +162,78 @@ test('ask to delete the account: password again, then signed out with the date',
   await page.getByRole('button', { name: 'Delete my account' }).press('Enter');
   await expect(page).toHaveURL(/\/sign-in$/);
   await expect(page.getByText(/scheduled for deletion on .*Jan 22, 2027/)).toBeVisible();
+});
+
+const visit = { id: 'a1', status: 'PENDING_PAYMENT', payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, starts_at: '2027-01-05T01:00:00Z', timezone: 'Asia/Manila', doctor: { id: 'd1', display_name: 'Dr. Test' }, service: { id: 's1', name: 'Consultation' } };
+const payment = { id: 'pay1', method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT', under_review: false, refund: null, next_action: null };
+const json = (data: unknown, status = 200) => ({ status, headers, json: { success: true, data, meta: {}, message: null } });
+
+test('change the email address: password, code, done', async ({ page }) => {
+  const api = await mockApi(page);
+  await page.route(/\/api\/v1\/auth\/(contact|contact\/otp|otp\/verify)$/, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/contact/otp')) return route.fulfill(json({ challenge_id: 'ch1', destination_masked: 'n***@example.test' }, 202));
+    return route.fulfill(json(path.endsWith('/verify') ? { verification_token: 't'.repeat(64) } : account));
+  });
+  await page.goto('/account');
+  await page.getByRole('link', { name: 'Change email address' }).click();
+  await page.getByRole('button', { name: 'Send code' }).click();
+  await expect(page.getByLabel('New email address')).toBeFocused();
+  await checkPage(page, 'Your email address');
+  await page.getByLabel('New email address').fill('new@example.test');
+  await page.getByLabel('Password').fill('synthetic-pass-1');
+  await page.getByRole('button', { name: 'Send code' }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Step 2 of 2: Enter your code' })).toBeFocused();
+  await checkPage(page, 'Your email address');
+  await page.getByLabel('6-digit code').fill('123456');
+  await page.getByRole('button', { name: 'Save new email address' }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Your email address was changed' })).toBeFocused();
+  await checkPage(page, 'Your email address');
+  expect(api.writes).toHaveLength(0);
+});
+
+test('the mobile number form is its own page view', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/account/contact?kind=mobile');
+  await expect(page.getByLabel('New mobile number')).toBeVisible();
+  await checkPage(page, 'Your mobile number');
+});
+
+test('payment return: signed out, nothing from the address is believed, and sign-in comes back here', async ({ page }) => {
+  await mockApi(page, { signedIn: false });
+  await page.goto('/payments/return?status=paid');
+  await expect(page.getByText(/does not show whether the payment went through/)).toBeVisible({ timeout: 15_000 });
+  await checkPage(page, 'Your payment');
+  await expect(page.getByRole('link', { name: 'Sign in', exact: true }).last()).toHaveAttribute('href', '/sign-in?next=%2Fpayments%2Freturn');
+});
+
+test('payment return: shows the server’s state, then the empty state', async ({ page }) => {
+  await mockApi(page);
+  let visits = [visit];
+  await page.route(/\/api\/v1\/appointments(\/|\?|$)/, (route) => route.fulfill(json(route.request().url().includes('/payment') ? payment : visits)));
+  await page.goto('/payments/return?status=paid');
+  await expect(page.getByText('Your GCash payment of ₱650.00 is not confirmed yet.')).toBeVisible({ timeout: 15_000 });
+  await checkPage(page, 'Your payment');
+  visits = [];
+  await page.getByRole('button', { name: 'Check again' }).press('Enter');
+  await expect(page.getByText('We found no payment for your upcoming visits.')).toBeVisible();
+  await checkPage(page, 'Your payment');
+});
+
+test('payment return says when it cannot load', async ({ page }) => {
+  await mockApi(page, { down: true });
+  await page.goto('/payments/return');
+  await expect(page.getByText(/Do not pay again until you can see your payment/)).toBeVisible({ timeout: 15_000 });
+  await checkPage(page, 'Your payment');
+});
+
+test('another window changing who is signed in covers the form while the check fails', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/account/profile');
+  await expect(page.getByLabel('First name')).toHaveValue('Juan', { timeout: 15_000 });
+  await page.route(/\/api\/v1\/auth\/me$/, (route) => route.fulfill({ status: 503, headers, json: { success: false, message: 'down' } }));
+  await page.evaluate(() => { new BroadcastChannel('mediconnect-session').postMessage('changed'); });
+  await expect(page.getByText(/We could not load your account/)).toBeVisible();
+  await expect(page.getByLabel('First name')).toHaveCount(0);
+  await checkPage(page, 'My account');
 });

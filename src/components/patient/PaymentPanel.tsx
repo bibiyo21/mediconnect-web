@@ -20,7 +20,7 @@ const POLL_MS = 12_000;
 const POLL_LIMIT = 50;
 
 const UNKNOWN = 'We do not know whether the payment was started. Press "Try again"; it will not charge you twice.';
-const UNDER_REVIEW = 'We received a payment that does not match the amount. Our finance team is checking it. Do not pay again.';
+export const UNDER_REVIEW = 'We received a payment that does not match the amount. Our finance team is checking it. Do not pay again.';
 const CANCEL_UNKNOWN = 'We do not know whether the payment was cancelled. Check its status before paying again.';
 const UNAVAILABLE = 'Online payment is not available right now. Your appointment is not confirmed. Try again later, or contact the clinic.';
 
@@ -43,7 +43,7 @@ function refundText({ status, amount }: NonNullable<Payment['refund']>): string 
   return `A refund of ${money} is recorded but not completed yet.`;
 }
 
-function outcomeText(p: Payment, status: AppointmentDetail['status']): string {
+export function outcomeText(p: Payment, status: AppointmentDetail['status']): string {
   if (OPEN.includes(p.status)) return `Your ${METHODS[p.method]} payment of ${formatFee(p.amount)} is not confirmed yet.`;
   if (p.status === 'FAILED') return 'The payment did not go through. Your appointment is not confirmed.';
   if (p.status === 'EXPIRED') return 'The payment expired before it was completed.';

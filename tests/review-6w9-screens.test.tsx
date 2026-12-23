@@ -6,6 +6,7 @@ import { DeleteAccount } from '@/components/patient/DeleteAccount';
 import { PaymentPanel } from '@/components/patient/PaymentPanel';
 import { PaymentReturn } from '@/components/patient/PaymentReturn';
 import { notConfirmed } from '@/lib/api';
+import { afterSignIn } from '@/lib/next';
 import { useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
 
 /** review-6w9 screens, and the password and deletion lookups of backend b223883. Synthetic data only. */
@@ -49,6 +50,10 @@ describe('changing the password while signed in', () => {
     type('Confirm new password', confirmation);
     await press('Change password');
   };
+
+  it('is a page a visitor can come back to after signing in', () => {
+    expect(afterSignIn('?next=%2Faccount%2Fpassword')).toBe('/account/password');
+  });
 
   it('sends the current and new password and says the other devices were signed out', async () => {
     routes[PATH] = ok(null);

@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/components/ui';
 import { ApiError, post, serverFieldErrors, userMessage } from '@/lib/api';
 import { withNext } from '@/lib/next';
@@ -61,6 +62,7 @@ export function ResetPasswordForm() {
 
   // Not rendered before the browser takes over, so a form is never submitted natively.
   if (status === 'loading') return <PageState title={TITLE} message="Loading…" />;
+  if (status === 'refused') return <RefusedAccount title={TITLE} />;
   if (status === 'unavailable') return <PageState title={TITLE} message="We could not reach MediConnect. Check your connection and try again." onRetry={() => void refresh()} />;
 
   const go = (next: Step) => {

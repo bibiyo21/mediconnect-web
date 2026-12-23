@@ -60,6 +60,10 @@ export class SignInChanged extends Error {
   }
 }
 
+/** Writes that have not left yet: a change of person now means they are dropped (review-6w10 m-3). */
+let unsent = 0;
+export const writesUnsent = () => unsent;
+
 const stillSignIn = (number: number) => {
   if (number !== signIn) throw new SignInChanged();
 };
@@ -85,7 +89,14 @@ export const notConfirmed = () => new ApiError(0, 'We could not confirm who is s
 type Envelope<T> = { data?: T; meta?: { next_cursor?: string | null; unread_count?: number }; message?: string; errors?: Record<string, string[]>; code?: string; reason_code?: string };
 
 /** Returns the envelope; throws ApiError for any refusal. Network failures reject as they are. */
-async function request<T>(url: string, init: RequestInit): Promise<Envelope<T>> {
+interface Send {
+  /** The request is about to leave: before this, nothing reached the server. */
+  onSend?: () => void;
+  /** "Sign out of this browser": means whatever session the browser holds, so it names no account and waits for no check. */
+  anySession?: boolean;
+}
+
+async function request<T>(url: string, init: RequestInit, { onSend, anySession }: Send = {}): Promise<Envelope<T>> {
   const number = signIn;
   // Its own controller, aborted by `startSignIn` and by the caller's signal (no AbortSignal.any: Safari before 17.4).
   const controller = new AbortController();
@@ -101,7 +112,7 @@ async function request<T>(url: string, init: RequestInit): Promise<Envelope<T>> 
     // Nor on the deletion lookup: it is asked after the server has already signed the person out.
     const exempt = path.endsWith('/auth/me') || path.endsWith('/sanctum/csrf-cookie') || path.endsWith('/auth/account/deletion-status');
     let headers = init.headers as Record<string, string> | undefined;
-    if (!exempt && session) {
+    if (!exempt && !anySession && session) {
       // Signing out is never held back: the header already stops it from ending somebody else's session.
       const wait = session.confirm((init.method ?? 'GET') !== 'GET' && !path.endsWith('/auth/logout'), controller.signal);
       if (wait) await wait;
@@ -109,6 +120,7 @@ async function request<T>(url: string, init: RequestInit): Promise<Envelope<T>> 
       const account = session.account();
       if (account) headers = { ...headers, 'X-Account-Id': account };
     }
+    onSend?.();
     response = await fetch(url, { ...init, headers, signal: controller.signal, credentials: 'include', cache: 'no-store' });
     body = (await response.json().catch((error) => {
       // Cut off by a time limit or a sign-in change is not an empty answer.
@@ -149,6 +161,9 @@ export interface CallOptions {
   idempotencyKey?: string;
   /** Aborts the request: a time limit, or a newer request that replaces it. */
   signal?: AbortSignal;
+  /** A write only: see `Send`. */
+  onSend?: () => void;
+  anySession?: boolean;
 }
 
 function urlFor(path: string, { params = {}, query = {} }: CallOptions): string {
@@ -173,26 +188,36 @@ export async function getPage<P extends GetPath>(path: P, options: CallOptions =
 }
 
 /** A state-changing call: fetches Sanctum's CSRF cookie first, then echoes it back in X-XSRF-TOKEN. */
-async function write<T>(method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, body: unknown, idempotencyKey?: string, signal?: AbortSignal): Promise<Envelope<T>> {
+async function write<T>(method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, body: unknown, { idempotencyKey, signal, onSend, anySession }: CallOptions = {}): Promise<Envelope<T>> {
   const number = signIn;
-  await request(new URL('/sanctum/csrf-cookie', API_URL).toString(), { signal });
-  // The CSRF cookie belongs to whoever is signed in now, so it cannot stop an earlier person's form.
-  stillSignIn(number);
-  const token = document.cookie.split('; ').find((c) => c.startsWith('XSRF-TOKEN='));
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (token) headers['X-XSRF-TOKEN'] = decodeURIComponent(token.slice('XSRF-TOKEN='.length));
-  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
-  return request<T>(url, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) });
+  let waiting = true;
+  const left = () => {
+    if (waiting) unsent -= 1;
+    waiting = false;
+  };
+  unsent += 1;
+  try {
+    await request(new URL('/sanctum/csrf-cookie', API_URL).toString(), { signal });
+    // The CSRF cookie belongs to whoever is signed in now, so it cannot stop an earlier person's form.
+    stillSignIn(number);
+    const token = document.cookie.split('; ').find((c) => c.startsWith('XSRF-TOKEN='));
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (token) headers['X-XSRF-TOKEN'] = decodeURIComponent(token.slice('XSRF-TOKEN='.length));
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    return await request<T>(url, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) }, { anySession, onSend: () => { left(); onSend?.(); } });
+  } finally {
+    left();
+  }
 }
 
 export function post<P extends PostPath>(path: P, body?: PostBody<P>, options: CallOptions = {}): Promise<PostData<P>> {
-  return write<PostData<P>>('POST', urlFor(path, options), body, options.idempotencyKey, options.signal).then((r) => r.data as PostData<P>);
+  return write<PostData<P>>('POST', urlFor(path, options), body, options).then((r) => r.data as PostData<P>);
 }
 
 /** A notification POST whose answer also carries how many are still unread (null: the server did not say). */
 export async function postNotification<P extends PostPath>(path: P, body?: PostBody<P>, options: CallOptions = {}): Promise<{ data: PostData<P>; unreadCount: number | null }> {
-  const result = await write<PostData<P>>('POST', urlFor(path, options), body, undefined, options.signal);
+  const result = await write<PostData<P>>('POST', urlFor(path, options), body, { signal: options.signal });
   return { data: result.data as PostData<P>, unreadCount: result.meta?.unread_count ?? null };
 }
 
@@ -200,18 +225,18 @@ type PatchPath = { [P in keyof paths]: paths[P] extends { patch: object } ? P : 
 type PatchBody<P extends PatchPath> = paths[P] extends { patch: { requestBody?: { content: { 'application/json': infer B } } } } ? B : never;
 
 export function patch<P extends PatchPath>(path: P, body: PatchBody<P>, options: CallOptions = {}): Promise<unknown> {
-  return write('PATCH', urlFor(path, options), body, undefined, options.signal).then((r) => r.data);
+  return write('PATCH', urlFor(path, options), body, { signal: options.signal }).then((r) => r.data);
 }
 
 type PutPath = { [P in keyof paths]: paths[P] extends { put: object } ? P : never }[keyof paths];
 type PutBody<P extends PutPath> = paths[P] extends { put: { requestBody?: { content: { 'application/json': infer B } } } } ? B : never;
 
 export function put<P extends PutPath>(path: P, body: PutBody<P>, options: CallOptions = {}): Promise<unknown> {
-  return write('PUT', urlFor(path, options), body, undefined, options.signal).then((r) => r.data);
+  return write('PUT', urlFor(path, options), body, { signal: options.signal }).then((r) => r.data);
 }
 
 export function del<P extends DeletePath>(path: P, options: CallOptions = {}): Promise<unknown> {
-  return write('DELETE', urlFor(path, options), undefined, undefined, options.signal).then((r) => r.data);
+  return write('DELETE', urlFor(path, options), undefined, { signal: options.signal }).then((r) => r.data);
 }
 
 /** A message that is safe to show: never server internals. */
@@ -219,7 +244,7 @@ export function userMessage(error: unknown): string {
   if (error instanceof SignInChanged) return error.message;
   if (error instanceof ApiError) {
     if (error.status >= 500) return 'Something went wrong on our side. Please try again.';
-    if (error.status === 429) return 'Too many attempts. Please try again later.';
+    if (error.status === 429) return 'Too many attempts. Please wait a few minutes and try again.';
     if (error.status === 419) return 'Our security check did not pass, so your request was not accepted. Reload the page and try again. If it keeps happening, your browser may be blocking cookies, or the fault is on our side.';
     return Object.values(error.errors)[0]?.[0] ?? error.message;
   }

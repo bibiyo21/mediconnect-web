@@ -7,6 +7,7 @@
  */
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState } from '@/components/ui';
 import { ApiError, get, getPage } from '@/lib/api';
 import { formatWhen, STATUS_LABELS, type Appointment, type Payment } from '@/lib/appointments';
@@ -25,6 +26,7 @@ type Row = { appointment: Appointment; payment: Payment };
 export function PaymentReturn() {
   const { status, account, refresh } = useSession();
   if (status === 'loading') return <PageState title={TITLE} message="Loading…" />;
+  if (status === 'refused') return <RefusedAccount title={TITLE} />;
   if (status === 'unavailable') return <PageState title={TITLE} message="We could not check your sign-in. Do not pay again until you can see your payment." onRetry={() => void refresh()} />;
   if (status === 'signedOut') {
     return (

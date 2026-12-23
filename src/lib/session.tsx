@@ -6,19 +6,22 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Notice, PageState } from '@/components/ui';
-import { ApiError, fetchAccount, notConfirmed, post, setSessionCheck, SignInChanged, startSignIn, type Account } from './api';
+import { ApiError, fetchAccount, notConfirmed, post, setSessionCheck, SignInChanged, signInNumber, startSignIn, writesUnsent, type Account } from './api';
+import { DELETION_ELSEWHERE, DELETION_NOT_CONFIRMED, deletion, deletionScheduled, forgetDeletion, type DeletionNews } from './deletion';
 
-export type SessionStatus = 'loading' | 'signedOut' | 'signedIn' | 'unavailable';
+/** `refused`: the server has a session here but will not let the account use it (403, a suspension). */
+export type SessionStatus = 'loading' | 'signedOut' | 'signedIn' | 'unavailable' | 'refused';
 
 export const SESSION_ENDED = 'Your session ended. Please sign in again.';
 export const SIGNED_OUT = 'You have signed out.';
+export const SIGNED_OUT_BROWSER = 'You are signed out of this browser.';
 /** Time limit for a session check, a sign-out and other requests a person waits on. */
 export const REQUEST_TIMEOUT_MS = 10_000;
 
 interface SessionValue {
   status: SessionStatus;
   account: Account | null;
-  /** One-time message for the sign-in page (signed out, or session ended). */
+  /** One-time message for the sign-in page (signed out, or session ended). When refused: the server's reason. */
   notice: string | null;
   refresh: () => Promise<SessionStatus>;
   clearNotice: () => void;
@@ -26,6 +29,8 @@ interface SessionValue {
   cancelCheck: () => void;
   /** Throws when the server could not end the session: the cookie is HttpOnly, so only the server can. */
   signOut: () => Promise<void>;
+  /** For a refused account: ends whatever session this browser holds, so that somebody else can sign in. */
+  signOutBrowser: () => Promise<void>;
   /** The server accepted a sign-in: tell other windows now, not after the check, which may fail. */
   announce: () => void;
   /** The server has already ended the session (account deletion): show signed out, with why. */
@@ -63,35 +68,53 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
     const opened = (channel.current = new BroadcastChannel('mediconnect-session'));
+    deletion.tell = (news: DeletionNews) => opened.postMessage(news);
     return () => {
+      deletion.tell = null;
       opened.close();
       channel.current = null;
     };
   }, []);
 
+  /** Another window of this browser asked for a deletion: an ended session here must not say "sign in again". */
+  const elsewhere = useRef(false);
+  const signedInAgain = useCallback(() => {
+    forgetDeletion();
+    elsewhere.current = false;
+  }, []);
+  const deletionWarning = useCallback(() => (deletion.receipt ? DELETION_NOT_CONFIRMED : elsewhere.current ? DELETION_ELSEWHERE : null), []);
+
   // Who the server last said is signed in here (undefined: not known). A change starts a new sign-in number.
   const who = useRef<string | null | undefined>(undefined);
   const became = useCallback((id: string | null, quiet = false) => {
+    // Somebody signed in: an earlier deletion question is over (signing in cancels one).
+    if (id !== null && who.current !== id) signedInAgain();
     if (who.current !== undefined && who.current !== id) {
       startSignIn();
       // Not when another window told us: an echo would cover the window where somebody has just signed in.
       if (!quiet) channel.current?.postMessage('changed');
     }
     who.current = id;
-  }, []);
+  }, [signedInAgain]);
+
+  /** The server's reason while the account is refused: nothing is written then, except a sign-out. */
+  const refusedAccount = useRef<string | null>(null);
 
   const announce = useCallback(() => {
     channel.current?.postMessage('changed');
     if (who.current) startSignIn();
     who.current = undefined;
-  }, []);
+    refusedAccount.current = null;
+    signedInAgain();
+  }, [signedInAgain]);
 
   // The cover: the page stays mounted, hidden and unusable, until the check says whose it is.
   const [cover, setCover] = useState<'checking' | 'failed' | null>(null);
   const lifted = useRef<{ promise: Promise<void>; done: () => void } | null>(null);
   // Goes up when the covered page turns out to be somebody else's: everything on it is built again.
   const [page, setPage] = useState(0);
-  // A save or sign-out of this window was turned away because of who is signed in: said once, after the rebuild.
+  // A save or sign-out of this window was held or turned away over who is signed in. Said once, if it turns out
+  // to be somebody else.
   const refused = useRef(false);
   const [moved, setMoved] = useState(false);
   const running = useRef<Promise<SessionStatus> | null>(null);
@@ -121,6 +144,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     running.current = null;
   }, []);
 
+  // The session ended with a deletion unanswered: ask once. Without a yes, the warning stays.
+  const settleDeletion = useCallback(async (receipt: string) => {
+    deletion.asked = true;
+    const number = signInNumber();
+    const answer = await post('/auth/account/deletion-status', { receipt }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => null);
+    if (!answer?.received || !answer.deletion_scheduled_for || deletion.receipt !== receipt || number !== signInNumber()) return;
+    const notice = deletionScheduled(answer.deletion_scheduled_for);
+    forgetDeletion();
+    setState((prev) => (prev.status === 'signedOut' ? { ...prev, notice } : prev));
+  }, []);
+
   const refresh = useCallback((): Promise<SessionStatus> => {
     cancelCheck();
     const turn = latest.current;
@@ -130,13 +164,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (lifted.current) setCover('checking');
     const check = (async (): Promise<SessionStatus> => {
       let next: { status: SessionStatus; account: Account | null };
+      let reason = '';
       try {
         const account = await fetchAccount(controller.signal);
         // An answer without an account says nothing.
         if (!account?.id) throw new Error('No account in the answer.');
         next = { status: 'signedIn', account };
       } catch (error) {
-        next = { status: error instanceof ApiError && error.status === 401 ? 'signedOut' : 'unavailable', account: null };
+        const answered = error instanceof ApiError ? error.status : 0;
+        if (answered === 403) reason = (error as ApiError).message;
+        next = { status: answered === 401 ? 'signedOut' : answered === 403 ? 'refused' : 'unavailable', account: null };
       } finally {
         clearTimeout(limit);
       }
@@ -149,27 +186,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       } else {
         const id = next.account?.id ?? null;
         const covered = lifted.current !== null;
-        if (covered && who.current !== id) {
-          setPage((n) => n + 1);
-          setMoved(refused.current && id !== null);
-        }
+        // A refused account keeps nothing on screen that was read while it was allowed.
+        if (covered && (who.current !== id || next.status === 'refused')) setPage((n) => n + 1);
+        if (id === null) setMoved(false);
+        else if (typeof who.current === 'string' && who.current !== id) setMoved(refused.current || writesUnsent() > 0);
         refused.current = false;
+        refusedAccount.current = next.status === 'refused' ? reason : null;
         became(id, covered);
       }
+      const warning = next.status === 'signedOut' ? deletionWarning() : null;
       setState((prev) => {
         // A passing network or server error changes nothing once the answer is known:
         // it neither ends a working session nor takes away a half-filled form.
-        if (next.status === 'unavailable' && (prev.status === 'signedIn' || prev.status === 'signedOut')) return prev;
-        const notice = next.status === 'signedIn' ? null : prev.status === 'signedIn' ? SESSION_ENDED : prev.notice;
+        if (next.status === 'unavailable' && (prev.status === 'signedIn' || prev.status === 'signedOut' || prev.status === 'refused')) return prev;
+        const notice = next.status === 'signedIn' ? null : next.status === 'refused' ? reason : warning ?? (prev.status === 'signedIn' ? SESSION_ENDED : prev.status === 'refused' ? null : prev.notice);
         return { ...next, notice };
       });
       if (next.status !== 'unavailable') uncover();
+      if (warning && deletion.receipt && !deletion.asked) void settleDeletion(deletion.receipt);
       return next.status;
     })();
     newest.current = check;
     running.current = check;
     return check;
-  }, [cancelCheck, became, uncover]);
+  }, [cancelCheck, became, uncover, deletionWarning, settleDeletion]);
 
   const signOut = useCallback(async () => {
     try {
@@ -181,7 +221,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     cancelCheck();
     became(null);
     setMoved(false);
-    setState({ status: 'signedOut', account: null, notice: SIGNED_OUT });
+    setState({ status: 'signedOut', account: null, notice: deletionWarning() ?? SIGNED_OUT });
+    uncover();
+  }, [cancelCheck, became, uncover, deletionWarning]);
+
+  const signOutBrowser = useCallback(async () => {
+    try {
+      await post('/auth/logout', undefined, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), anySession: true });
+    } catch (error) {
+      // 401: there is no session left to end.
+      if (!(error instanceof ApiError && error.status === 401)) throw error;
+    }
+    cancelCheck();
+    refusedAccount.current = null;
+    became(null);
+    channel.current?.postMessage('changed');
+    setMoved(false);
+    setState({ status: 'signedOut', account: null, notice: SIGNED_OUT_BROWSER });
     uncover();
   }, [cancelCheck, became, uncover]);
 
@@ -237,6 +293,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSessionCheck({
       account: () => (lifted.current ? null : (who.current ?? null)),
       confirm: (write, signal) => {
+        // Nothing is written for a refused account; signing out does not come here.
+        if (write && refusedAccount.current !== null) return Promise.reject(new ApiError(403, refusedAccount.current));
         const mine = who.current;
         const covered = lifted.current;
         const unsure = running.current !== null || failed.current;
@@ -245,17 +303,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (!covered && !(write && ((typeof mine === 'string' && unsure) || unknown))) return undefined;
         return (async () => {
           if (write) {
+            // Marked before the wait: the check that drops this write is the one that says so.
+            refused.current = true;
             if (!running.current) void refresh();
             while (running.current) await running.current;
+            if (refusedAccount.current !== null) throw new ApiError(403, refusedAccount.current);
             if (failed.current || lifted.current) throw notConfirmed();
           } else {
             // A read keeps its own time limit while it waits (review-6w9 m-3).
             await unlessAborted(covered?.promise, signal);
           }
-          if (who.current !== mine) {
-            if (write) refused.current = true;
-            throw new SignInChanged();
-          }
+          if (who.current !== mine) throw new SignInChanged();
         })();
       },
       changed,
@@ -269,7 +327,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const check = () => void refresh();
     const opened = channel.current;
     if (status === 'signedIn') window.addEventListener('focus', check);
-    const heard = () => changed();
+    const heard = (event: MessageEvent) => {
+      if (event.data === 'deleting') elsewhere.current = true;
+      else if (event.data === 'kept') elsewhere.current = false;
+      else changed();
+    };
     opened?.addEventListener('message', heard);
     return () => {
       window.removeEventListener('focus', check);
@@ -277,7 +339,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, [status, refresh, changed]);
 
-  const value = useMemo(() => ({ ...state, refresh, signOut, announce, endSession, clearNotice, cancelCheck }), [state, refresh, signOut, announce, endSession, clearNotice, cancelCheck]);
+  const value = useMemo(() => ({ ...state, refresh, signOut, signOutBrowser, announce, endSession, clearNotice, cancelCheck }), [state, refresh, signOut, signOutBrowser, announce, endSession, clearNotice, cancelCheck]);
   // The cover takes the keyboard, and keeps it when "Try again" goes away (review-6w9 n-2).
   const coverBox = useRef<HTMLDivElement>(null);
   useEffect(() => {

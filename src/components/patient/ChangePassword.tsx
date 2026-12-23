@@ -48,13 +48,19 @@ export function ChangePassword() {
     setFormError(null);
     if (Object.keys(found).length) return;
     setBusy(true);
+    // Before this turns true nothing reached the server (the CSRF cookie is asked for first).
+    let sent = false;
     try {
-      await post('/auth/change-password', { current_password: current, password, password_confirmation: confirmation }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      await post('/auth/change-password', { current_password: current, password, password_confirmation: confirmation }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), onSend: () => { sent = true; } });
       clear();
       setDone(true);
     } catch (error) {
       if (error instanceof SignInChanged) return;
       if (error instanceof ApiError && error.status === 401) void refresh();
+      if (!sent && outcomeUnknown(error)) {
+        setFormError('We could not reach MediConnect, so nothing was sent. Check your connection and try again.');
+        return;
+      }
       if (outcomeUnknown(error)) {
         clear();
         setFormError(PASSWORD_UNKNOWN);

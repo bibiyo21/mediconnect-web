@@ -8,12 +8,11 @@ import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { Button, Notice, TextField, useFocusFirstError } from '@/components/ui';
 import { ApiError, post, serverFieldErrors, SignInChanged, signInNumber, userMessage } from '@/lib/api';
-import { formatDate, outcomeUnknown } from '@/lib/appointments';
+import { outcomeUnknown } from '@/lib/appointments';
+import { DELETION_NOT_CONFIRMED as NOT_CONFIRMED, deletion, deletionScheduled as scheduled, forgetDeletion, openDeletion, refuseDeletion } from '@/lib/deletion';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 import type { Errors } from '@/lib/validation';
 
-const NOT_CONFIRMED = 'We could not confirm that your deletion request was received. Check your email or messages. If it was received, signing in cancels it.';
-const scheduled = (on: string) => `Your account is scheduled for deletion on ${formatDate(on)}. You are signed out on every device. Sign in before then to keep it.`;
 const CONFIRM = 'I understand my account will be deleted after 30 days unless I sign in again.';
 
 export function DeleteAccount() {
@@ -35,23 +34,32 @@ export function DeleteAccount() {
     if (Object.keys(found).length) return;
     setBusy(true);
     const number = signInNumber();
-    // A new one for each request. Only the server's answer about it says whether a lost request arrived.
-    const receipt = crypto.randomUUID();
-    try {
-      const { deletion_scheduled_for: on } = await post('/auth/account/deletion-request', { current_password: password, receipt }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    // Kept while a request has had no answer: only the server's answer about it says whether it arrived.
+    const first = !deletion.receipt;
+    const receipt = deletion.receipt ?? crypto.randomUUID();
+    let sent = false;
+    const done = (on: string) => {
+      forgetDeletion();
       endSession(scheduled(on));
+    };
+    try {
+      const { deletion_scheduled_for: on } = await post('/auth/account/deletion-request', { current_password: password, receipt }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), onSend: () => { sent = true; openDeletion(receipt); } });
+      done(on);
     } catch (error) {
       // Somebody else may be signed in by now: this answer is not theirs to read.
       if (error instanceof SignInChanged || number !== signInNumber()) return;
       setBusy(false);
       const server = serverFieldErrors(error, { current_password: 'current_password' });
       setErrors(server);
+      const unknown = sent && outcomeUnknown(error);
+      // A repeat refused with 401 or 429 says nothing about the request before it; a wrong password (422) does.
+      if (!unknown && sent && (first || (error instanceof ApiError && error.status === 422))) refuseDeletion();
       if (error instanceof ApiError && error.status === 401) void refresh();
-      if (outcomeUnknown(error)) {
+      if (unknown) {
         // Asked before the session check, which would find the person signed out and take this page away.
         const status = await post('/auth/account/deletion-status', { receipt }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => null);
         if (number !== signInNumber()) return;
-        if (status?.received && status.deletion_scheduled_for) return endSession(scheduled(status.deletion_scheduled_for));
+        if (status?.received && status.deletion_scheduled_for) return done(status.deletion_scheduled_for);
         setFormError(`${userMessage(error)} ${NOT_CONFIRMED}`);
         // Signed out after a lost answer: this page goes away, so the sign-in page has to say why.
         if ((await refresh()) === 'signedOut') endSession(NOT_CONFIRMED);

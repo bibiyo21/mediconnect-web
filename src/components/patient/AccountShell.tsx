@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
+import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState } from '@/components/ui';
 import { ApiError, userMessage } from '@/lib/api';
 import { UnreadContext, useUnreadCount } from './unread';
@@ -33,6 +34,7 @@ export function AccountShell({ children }: { children: ReactNode }) {
     if (status === 'signedOut' && pathname.startsWith('/account')) router.replace((notice === null || notice === SESSION_ENDED) && pathname !== '/account' ? signInHref(window.location.search === '?kind=mobile' ? `${pathname}?kind=mobile` : pathname) : '/sign-in');
   }, [status, notice, pathname, router]);
 
+  if (status === 'refused') return <RefusedAccount title="My account" />;
   if (status === 'unavailable') return <PageState title="My account" message="We could not load your account. Check your connection and try again." onRetry={() => void refresh()} />;
   if (status !== 'signedIn') return <PageState title="My account" message="Loading your account…" />;
 

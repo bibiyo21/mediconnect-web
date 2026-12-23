@@ -3,10 +3,11 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
+import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/components/ui';
 import { ApiError, post, serverFieldErrors, userMessage, type PostData } from '@/lib/api';
 import { afterSignIn, withNext } from '@/lib/next';
-import { REQUEST_TIMEOUT_MS, SIGNED_OUT, useSession } from '@/lib/session';
+import { REQUEST_TIMEOUT_MS, SIGNED_OUT, SIGNED_OUT_BROWSER, useSession } from '@/lib/session';
 import type { Errors } from '@/lib/validation';
 
 type LoginData = PostData<'/auth/login'> | PostData<'/auth/mfa/verify'>;
@@ -43,6 +44,7 @@ export function SignInForm() {
     if (status === 'signedIn') router.replace(afterSignIn(window.location.search));
   }, [status, router]);
 
+  if (status === 'refused') return <RefusedAccount title="Sign in" />;
   if (status === 'unavailable') return <PageState title="Sign in" message="We could not reach MediConnect. Check your connection and try again." onRetry={() => void refresh()} />;
   if (status !== 'signedOut') return <PageState title="Sign in" message="Loading…" />;
 
@@ -130,7 +132,7 @@ export function SignInForm() {
   return (
     <form key="password" ref={form} className="form-card" method="post" onSubmit={submit} noValidate>
       <h1>Sign in</h1>
-      {notice && !formError ? <Notice tone={notice === SIGNED_OUT ? 'success' : 'info'}>{notice}</Notice> : null}
+      {notice && !formError ? <Notice tone={notice === SIGNED_OUT || notice === SIGNED_OUT_BROWSER ? 'success' : 'info'}>{notice}</Notice> : null}
       {formError ? <Notice tone="error">{formError}</Notice> : null}
       {leftOpen ? (
         <>

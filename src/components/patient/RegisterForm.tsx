@@ -4,6 +4,7 @@ import type { components } from '@mediconnect/api-types';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/components/ui';
 import { ApiError, post, serverFieldErrors, userMessage } from '@/lib/api';
 import { afterSignIn, withNext } from '@/lib/next';
@@ -75,6 +76,7 @@ export function RegisterForm() {
     return () => clearTimeout(timer);
   }, [wait]);
 
+  if (status === 'refused') return <RefusedAccount title="Create your account" />;
   if (status === 'unavailable') return <PageState title="Create your account" message="We could not reach MediConnect. Check your connection and try again." onRetry={() => void refresh()} />;
   if (status !== 'signedOut') return <PageState title="Create your account" message="Loading…" />;
 

@@ -1,0 +1,33 @@
+'use client';
+
+/** The server will not let the signed-in account use its session (a suspension): why, and a way out (review-6w10 m-4). */
+import { useState } from 'react';
+import { Button, Notice } from '@/components/ui';
+import { useSession } from '@/lib/session';
+
+export function RefusedAccount({ title }: { title: string }) {
+  const { notice, signOutBrowser } = useSession();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const leave = async () => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      await signOutBrowser();
+    } catch {
+      setFailed(true);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="form-card">
+      <h1>{title}</h1>
+      <Notice tone="error">{notice}</Notice>
+      <p>You may still be signed in on this browser. Sign out before somebody else signs in here.</p>
+      {failed ? <Notice tone="error">We could not confirm that you are signed out. Check your connection and try again.</Notice> : null}
+      <Button variant="secondary" loading={busy} onClick={() => void leave()}>Sign out of this browser</Button>
+    </div>
+  );
+}

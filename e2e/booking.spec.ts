@@ -63,7 +63,7 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
       }
       case 'POST /payments/pay1/cancel':
         state.payment = null;
-        return ok({ ...paymentOf('PENDING'), status: 'CANCELLED', next_action: null });
+        return ok({ ...paymentOf('PENDING'), status: 'CANCELLED', next_action: null, can_start_payment: true });
       case 'POST /payments':
         state.payment = 'PENDING';
         return ok(paymentOf('PENDING'), 201);
@@ -120,7 +120,7 @@ function paymentOf(status: 'PENDING' | 'PAID') {
   return {
     id: 'pay1', payable_type: 'APPOINTMENT', payable_id: APPOINTMENT, method: 'GCASH', amount: base.fee, status,
     appointment_status: paid ? 'CONFIRMED' : 'PENDING_PAYMENT', expires_at: new Date(Date.now() + 900_000).toISOString(), paid_at: paid ? new Date().toISOString() : null,
-    next_action: paid ? null : { type: 'REDIRECT', url: 'https://fake-gateway.invalid/checkout/fake_pay_1' }, refund: null,
+    next_action: paid ? null : { type: 'REDIRECT', url: 'https://fake-gateway.invalid/checkout/fake_pay_1' }, refund: null, can_start_payment: false,
   };
 }
 
@@ -349,5 +349,33 @@ test('cancel an open payment by keyboard, after confirming', async ({ page }) =>
   await page.keyboard.press('Enter');
   await expect(page.getByText('The payment was cancelled.')).toBeVisible();
   await expect(page.getByLabel('Payment method')).toBeVisible();
+  await checkPage(page);
+});
+
+test('after cancelled money was returned, a new payment is offered when the server allows it', async ({ page }) => {
+  await mockApi(page, { signedIn: true });
+  const refund = { status: 'SUCCEEDED', reason_code: 'PAYMENT_CANCELLED_BY_PAYER', amount: base.fee };
+  await page.route(/:3999\/api\/v1\/appointments\/[^/]+\/payment$/, (route) =>
+    route.fulfill({ status: 200, headers, json: { success: true, data: { ...paymentOf('PAID'), status: 'REFUNDED', appointment_status: 'PENDING_PAYMENT', refund, can_start_payment: true }, meta: {}, message: null } }));
+  await page.goto(`/account/appointments/${APPOINTMENT}`);
+  await expect(page.getByText(/It was returned in full.*Your visit is not confirmed\./)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByLabel('Payment method')).toBeVisible();
+  await checkPage(page);
+});
+
+test('a cancel with no answer holds back the payment link until the patient goes on with it', async ({ page }) => {
+  await mockApi(page, { signedIn: true });
+  await page.route(/:3999\/api\/v1\/payments\/pay1\/cancel$/, (route) => (route.request().method() === 'OPTIONS' ? route.fallback() : route.abort()));
+  await page.goto(`/account/appointments/${APPOINTMENT}`);
+  await page.getByLabel('Payment method').selectOption('GCASH', { timeout: 15_000 });
+  await page.getByRole('button', { name: 'Continue to payment' }).click();
+  await page.getByRole('button', { name: 'Cancel this payment' }).click();
+  await page.getByRole('button', { name: 'Yes, cancel the payment' }).press('Enter');
+  await expect(page.getByText(/money paid for it may be returned/)).toBeVisible();
+  const link = page.getByRole('link', { name: 'Open the payment page (new tab)' });
+  await expect(link).toHaveCount(0);
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Continue with this payment' }).press('Enter');
+  await expect(link).toBeVisible();
   await checkPage(page);
 });

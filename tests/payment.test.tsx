@@ -7,7 +7,7 @@ const ID = '01a1ed01-0000-7000-8000-0000000000a1';
 const soon = new Date(Date.now() + 600_000).toISOString();
 const appointment = { id: ID, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: soon, ends_at: soon, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: soon, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], allowed_actions: ['pay', 'cancel'], doctor_service_mode_id: 'm1' };
 const URL_ = 'https://fake-gateway.invalid/checkout/fake_pay_1';
-const payment = { id: 'pay1', payable_type: 'APPOINTMENT', payable_id: ID, method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT', expires_at: soon, paid_at: null, next_action: { type: 'REDIRECT', url: URL_ } as { type: string; url: string } | null, refund: null as object | null };
+const payment = { id: 'pay1', payable_type: 'APPOINTMENT', payable_id: ID, method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT', expires_at: soon, paid_at: null, next_action: { type: 'REDIRECT', url: URL_ } as { type: string; url: string } | null, refund: null as object | null, can_start_payment: false };
 const paid = { ...payment, status: 'PAID', appointment_status: 'CONFIRMED', next_action: null };
 
 type Reply = [number, object] | 'network';
@@ -105,7 +105,7 @@ describe('paying for an appointment', () => {
   });
 
   it.each([['FAILED', /did not go through/], ['EXPIRED', /payment expired/], ['CANCELLED', /was cancelled/]])('shows a %s payment and lets the patient try again', async (status, text) => {
-    routes[PAYMENT] = [ok({ ...payment, status, next_action: null })];
+    routes[PAYMENT] = [ok({ ...payment, status, next_action: null, can_start_payment: true })];
     view();
     expect(await screen.findByText(text)).toBeTruthy();
     await pay('MAYA');
@@ -153,7 +153,7 @@ describe('paying for an appointment', () => {
   it('uses a new key after the server showed the payment of a lost request', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     routes['POST /payments'] = ['network', ok(payment, 201)];
-    routes[PAYMENT] = [none, ok(payment), ok({ ...payment, status: 'FAILED', next_action: null })];
+    routes[PAYMENT] = [none, ok(payment), ok({ ...payment, status: 'FAILED', next_action: null, can_start_payment: true })];
     view();
     await pay();
     await screen.findByText(/is not confirmed yet/);
@@ -268,7 +268,7 @@ describe('cancelling an open payment', () => {
 
   it('asks first, sends a key, and lets the patient start again only on the server’s answer', async () => {
     routes[PAYMENT] = [ok(payment)];
-    routes[CANCEL] = [ok({ ...payment, status: 'CANCELLED', next_action: null })];
+    routes[CANCEL] = [ok({ ...payment, status: 'CANCELLED', next_action: null, can_start_payment: true })];
     view();
     await screen.findByRole('button', { name: 'Cancel this payment' });
     await press('Cancel this payment');
@@ -363,5 +363,51 @@ describe('cancelling an open payment', () => {
     await confirmCancel();
     await act(async () => late());
     expect(screen.getByText('The payment was cancelled.')).toBeTruthy();
+  });
+});
+
+describe('the server says whether a new payment can be started (6P-4)', () => {
+  const returned = { ...payment, status: 'REFUNDED', paid_at: soon, next_action: null, refund: { status: 'SUCCEEDED', reason_code: 'PAYMENT_CANCELLED_BY_PAYER', amount: payment.amount } };
+  const press = async (name: string) => { const button = await screen.findByRole('button', { name }); await act(async () => { fireEvent.click(button); }); };
+
+  it('offers a new payment after the cancelled money was returned', async () => {
+    routes[PAYMENT] = [ok({ ...returned, can_start_payment: true })];
+    view();
+    expect(await screen.findByText(/It was returned in full/)).toBeTruthy();
+    await pay('MAYA');
+    await waitFor(() => expect(posts()[0].body).toMatchObject({ method: 'MAYA' }));
+    expect(screen.queryByText(/appointment is confirmed/)).toBeNull();
+  });
+
+  it.each([['REFUNDED', returned], ['FAILED', { ...payment, status: 'FAILED', next_action: null }]])('offers none after a %s payment when the server does not', async (_, data) => {
+    routes[PAYMENT] = [ok(data)];
+    view();
+    await screen.findByRole('heading', { name: 'Payment' });
+    await screen.findByText(/returned in full|did not go through/);
+    expect(screen.queryByLabelText('Payment method')).toBeNull();
+  });
+
+  it('holds back the link of a payment whose cancel got no answer, until the patient goes on with it', async () => {
+    routes[PAYMENT] = [ok(payment)];
+    routes['POST /payments/pay1/cancel'] = ['network'];
+    view();
+    await screen.findByRole('link', { name: /Open the payment page/ });
+    await press('Cancel this payment');
+    await press('Yes, cancel the payment');
+    expect(await screen.findByText(/money paid for it may be returned/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
+    await press('Continue with this payment');
+    expect(await screen.findByRole('link', { name: /Open the payment page/ })).toBeTruthy();
+    expect(posts()[0].body).toMatchObject({ method: 'GCASH' });
+  });
+
+  it('says late money is returned after a cancel the server accepted, whatever it closed as', async () => {
+    routes[PAYMENT] = [ok(payment)];
+    routes['POST /payments/pay1/cancel'] = [ok({ ...payment, status: 'EXPIRED', next_action: null, can_start_payment: true })];
+    view();
+    await press('Cancel this payment');
+    await press('Yes, cancel the payment');
+    expect(await screen.findByText(/still arrives, it is returned in full/)).toBeTruthy();
+    expect(screen.getByLabelText('Payment method')).toBeTruthy();
   });
 });

@@ -117,6 +117,7 @@ function Found({ payment, appointment: a }: { payment: Payment; appointment: App
       {a ? <p>{a.doctor.display_name} · {a.service.name}</p> : <p className="muted">We could not load the visit details just now.</p>}
       <p role="status">{payment.under_review ? UNDER_REVIEW : outcomeText(payment, payment.appointment_status)}{!payment.under_review && payment.status === 'PENDING' ? ' If you have paid, do not pay again.' : ''}</p>
       <p className="muted">Visit: {STATUS_LABELS[payment.appointment_status]}</p>
+      {payment.can_start_payment ? <p>You can start a new payment from this visit, while the time is still reserved.</p> : null}
       <Link href={`/account/appointments/${payment.payable_id}`}>Open this visit{when ? <span className="sr-only">: {when}</span> : null}</Link>
     </div>
   );

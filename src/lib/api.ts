@@ -69,9 +69,9 @@ export interface SessionCheck {
   /** The last confirmed account, sent as X-Account-Id: a safety check, never a sign-in. Null: leave it out. */
   account: () => string | null;
   /** Nothing when the request may go now; a write waits for a running session check, any request for the cover. */
-  confirm: (write: boolean) => Promise<void> | undefined;
+  confirm: (write: boolean, signal?: AbortSignal) => Promise<void> | undefined;
   /** The server says another account is signed in (409 ACCOUNT_CHANGED). */
-  changed: () => void;
+  changed: (refusedWrite?: boolean) => void;
 }
 
 let session: SessionCheck | null = null;
@@ -98,11 +98,12 @@ async function request<T>(url: string, init: RequestInit): Promise<Envelope<T>> 
   try {
     const path = new URL(url).pathname;
     // Not on the check itself (it must be able to learn who is signed in) or the CSRF cookie.
-    const exempt = path.endsWith('/auth/me') || path.endsWith('/sanctum/csrf-cookie');
+    // Nor on the deletion lookup: it is asked after the server has already signed the person out.
+    const exempt = path.endsWith('/auth/me') || path.endsWith('/sanctum/csrf-cookie') || path.endsWith('/auth/account/deletion-status');
     let headers = init.headers as Record<string, string> | undefined;
     if (!exempt && session) {
       // Signing out is never held back: the header already stops it from ending somebody else's session.
-      const wait = session.confirm((init.method ?? 'GET') !== 'GET' && !path.endsWith('/auth/logout'));
+      const wait = session.confirm((init.method ?? 'GET') !== 'GET' && !path.endsWith('/auth/logout'), controller.signal);
       if (wait) await wait;
       stillSignIn(number);
       const account = session.account();
@@ -123,7 +124,7 @@ async function request<T>(url: string, init: RequestInit): Promise<Envelope<T>> 
   }
   stillSignIn(number);
   if (response.status === 409 && body?.code === 'ACCOUNT_CHANGED') {
-    session?.changed();
+    session?.changed((init.method ?? 'GET') !== 'GET');
     throw new SignInChanged();
   }
   if (!response.ok) throw new ApiError(response.status, body?.message ?? 'The request failed.', body?.errors, body?.code, body?.reason_code);

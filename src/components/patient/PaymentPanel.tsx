@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
 import { formatFee, formatWhen, inDoubt, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
-import { useSession } from '@/lib/session';
+import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
 type Method = Payment['method'];
 
@@ -78,7 +78,8 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   const load = useCallback(async () => {
     const mine = ++turn.current;
     try {
-      const data = (await get('/appointments/{id}/payment', { params: { id } })) as Payment;
+      // The limit is shorter than the poll interval, so questions never pile up behind a cover or a slow network.
+      const data = (await get('/appointments/{id}/payment', { params: { id }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })) as Payment;
       if (mine !== turn.current) return;
       setCheckFailed(false);
       setPayment(data);

@@ -140,7 +140,7 @@ describe('delete account', () => {
     routes[PATH] = [ok({ deletion_scheduled_for: '2027-01-22T00:00:00Z' }, 202)];
     await show(<DeleteAccount />);
     await submit();
-    expect(sent(PATH)[0].body).toEqual({ current_password: 'synthetic-pass-1' });
+    expect(sent(PATH)[0].body).toEqual({ current_password: 'synthetic-pass-1', receipt: expect.stringMatching(/^[0-9a-f-]{36}$/) });
     expect(session.endSession).toHaveBeenCalledWith(expect.stringContaining('Jan 22, 2027'));
   });
 

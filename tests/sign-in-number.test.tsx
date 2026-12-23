@@ -239,6 +239,6 @@ describe('asking to delete the account', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'synthetic-pass-1' } });
     await press('Delete my account');
-    expect(await screen.findByText(/Your deletion request was probably received\. Check your email or messages\. Signing in cancels it\./)).toBeTruthy();
+    expect(await screen.findByText(/We could not confirm that your deletion request was received\. Check your email or messages\. If it was received, signing in cancels it\./)).toBeTruthy();
   });
 });

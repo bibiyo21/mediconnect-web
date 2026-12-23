@@ -233,7 +233,7 @@ describe('account shell', () => {
 });
 
 describe('two windows and the unread count', () => {
-  const inbox = () => ({ 'GET /notifications': () => json(200, { success: true, data: [], meta: { next_cursor: null, unread_count: 2 }, message: null }) });
+  const inbox = () => ({ 'GET /notifications/unread-count': ok({ unread_count: 2 }) });
 
   it('drops what it shows when another window signs in as someone else', async () => {
     server.routes = { 'GET /auth/me': ok(account) };
@@ -266,7 +266,7 @@ describe('two windows and the unread count', () => {
     let signedIn = true;
     server.routes = {
       'GET /auth/me': () => (signedIn ? ok(account) : fail(401, 'Unauthenticated.'))(),
-      'GET /notifications': () => { signedIn = false; return fail(401, 'Unauthenticated.')(); },
+      'GET /notifications/unread-count': () => { signedIn = false; return fail(401, 'Unauthenticated.')(); },
     };
     await mount(<AccountShell><ProfileSummary /></AccountShell>);
     await act(async () => {});

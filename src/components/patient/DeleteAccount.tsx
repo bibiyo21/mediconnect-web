@@ -12,7 +12,8 @@ import { formatDate, outcomeUnknown } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 import type { Errors } from '@/lib/validation';
 
-const PROBABLY = 'Your deletion request was probably received. Check your email or messages. Signing in cancels it.';
+const NOT_CONFIRMED = 'We could not confirm that your deletion request was received. Check your email or messages. If it was received, signing in cancels it.';
+const scheduled = (on: string) => `Your account is scheduled for deletion on ${formatDate(on)}. You are signed out on every device. Sign in before then to keep it.`;
 const CONFIRM = 'I understand my account will be deleted after 30 days unless I sign in again.';
 
 export function DeleteAccount() {
@@ -34,9 +35,11 @@ export function DeleteAccount() {
     if (Object.keys(found).length) return;
     setBusy(true);
     const number = signInNumber();
+    // A new one for each request. Only the server's answer about it says whether a lost request arrived.
+    const receipt = crypto.randomUUID();
     try {
-      const { deletion_scheduled_for: on } = await post('/auth/account/deletion-request', { current_password: password }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-      endSession(`Your account is scheduled for deletion on ${formatDate(on)}. You are signed out on every device. Sign in before then to keep it.`);
+      const { deletion_scheduled_for: on } = await post('/auth/account/deletion-request', { current_password: password, receipt }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      endSession(scheduled(on));
     } catch (error) {
       // Somebody else may be signed in by now: this answer is not theirs to read.
       if (error instanceof SignInChanged || number !== signInNumber()) return;
@@ -45,9 +48,13 @@ export function DeleteAccount() {
       setErrors(server);
       if (error instanceof ApiError && error.status === 401) void refresh();
       if (outcomeUnknown(error)) {
-        setFormError(`${userMessage(error)} We could not confirm whether your request was received. If it was, you are now signed out.`);
+        // Asked before the session check, which would find the person signed out and take this page away.
+        const status = await post('/auth/account/deletion-status', { receipt }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => null);
+        if (number !== signInNumber()) return;
+        if (status?.received && status.deletion_scheduled_for) return endSession(scheduled(status.deletion_scheduled_for));
+        setFormError(`${userMessage(error)} ${NOT_CONFIRMED}`);
         // Signed out after a lost answer: this page goes away, so the sign-in page has to say why.
-        if ((await refresh()) === 'signedOut') endSession(PROBABLY);
+        if ((await refresh()) === 'signedOut') endSession(NOT_CONFIRMED);
       } else if (!server.current_password) {
         setFormError(userMessage(error));
       }

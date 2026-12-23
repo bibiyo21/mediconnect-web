@@ -5,7 +5,7 @@
  * (signed in) or 401 (signed out, or an account that still owes MFA setup).
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { PageState } from '@/components/ui';
+import { Button, Notice, PageState } from '@/components/ui';
 import { ApiError, fetchAccount, notConfirmed, post, setSessionCheck, SignInChanged, startSignIn, type Account } from './api';
 
 export type SessionStatus = 'loading' | 'signedOut' | 'signedIn' | 'unavailable';
@@ -33,6 +33,22 @@ interface SessionValue {
 }
 
 const Ctx = createContext<SessionValue | null>(null);
+
+/** Waits for `promise`, but no longer than the request's own signal allows. */
+function unlessAborted(promise: Promise<void> | undefined, signal?: AbortSignal): Promise<void> | undefined {
+  if (!signal || !promise) return promise;
+  return new Promise<void>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) return stop();
+    signal.addEventListener('abort', stop, { once: true });
+    void promise.then(() => {
+      signal.removeEventListener('abort', stop);
+      resolve();
+    });
+  });
+}
+
+export const MOVED_ACCOUNT = 'Another account is now signed in here. Your last action was not carried out.';
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<{ status: SessionStatus; account: Account | null; notice: string | null }>({ status: 'loading', account: null, notice: null });
@@ -75,8 +91,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const lifted = useRef<{ promise: Promise<void>; done: () => void } | null>(null);
   // Goes up when the covered page turns out to be somebody else's: everything on it is built again.
   const [page, setPage] = useState(0);
+  // A save or sign-out of this window was turned away because of who is signed in: said once, after the rebuild.
+  const refused = useRef(false);
+  const [moved, setMoved] = useState(false);
   const running = useRef<Promise<SessionStatus> | null>(null);
   const failed = useRef(false);
+
+  // Where the keyboard was when the page was covered; given back if the same page comes back.
+  const focusBack = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (cover || !focusBack.current) return;
+    if (focusBack.current.isConnected) focusBack.current.focus();
+    focusBack.current = null;
+  }, [cover]);
 
   const uncover = useCallback(() => {
     const held = lifted.current;
@@ -122,7 +149,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       } else {
         const id = next.account?.id ?? null;
         const covered = lifted.current !== null;
-        if (covered && who.current !== id) setPage((n) => n + 1);
+        if (covered && who.current !== id) {
+          setPage((n) => n + 1);
+          setMoved(refused.current && id !== null);
+        }
+        refused.current = false;
         became(id, covered);
       }
       setState((prev) => {
@@ -149,6 +180,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
     cancelCheck();
     became(null);
+    setMoved(false);
     setState({ status: 'signedOut', account: null, notice: SIGNED_OUT });
     uncover();
   }, [cancelCheck, became, uncover]);
@@ -156,6 +188,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const endSession = useCallback((notice: string) => {
     cancelCheck();
     became(null);
+    setMoved(false);
     setState({ status: 'signedOut', account: null, notice });
     uncover();
   }, [cancelCheck, became, uncover]);
@@ -184,9 +217,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     statusNow.current = status;
   }, [status]);
-  const changed = useCallback(() => {
-    if (statusNow.current === 'signedIn') {
+  const changed = useCallback((refusedWrite?: boolean) => {
+    if (refusedWrite) refused.current = true;
+    // `who`, not the rendered status: React may not have caught up with the last check yet (review-6w9 m-2).
+    if (typeof who.current === 'string') {
       if (!lifted.current) {
+        focusBack.current = document.activeElement as HTMLElement | null;
         let done!: () => void;
         lifted.current = { promise: new Promise<void>((resolve) => (done = resolve)), done };
       }
@@ -200,20 +236,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setSessionCheck({
       account: () => (lifted.current ? null : (who.current ?? null)),
-      confirm: (write) => {
+      confirm: (write, signal) => {
         const mine = who.current;
         const covered = lifted.current;
         const unsure = running.current !== null || failed.current;
-        if (!covered && !(write && typeof mine === 'string' && unsure)) return undefined;
+        // Signed in but the account not known: a write waits for the check too.
+        const unknown = mine === undefined && statusNow.current === 'signedIn';
+        if (!covered && !(write && ((typeof mine === 'string' && unsure) || unknown))) return undefined;
         return (async () => {
           if (write) {
             if (!running.current) void refresh();
             while (running.current) await running.current;
             if (failed.current || lifted.current) throw notConfirmed();
           } else {
-            await covered?.promise;
+            // A read keeps its own time limit while it waits (review-6w9 m-3).
+            await unlessAborted(covered?.promise, signal);
           }
-          if (who.current !== mine) throw new SignInChanged();
+          if (who.current !== mine) {
+            if (write) refused.current = true;
+            throw new SignInChanged();
+          }
         })();
       },
       changed,
@@ -227,22 +269,37 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const check = () => void refresh();
     const opened = channel.current;
     if (status === 'signedIn') window.addEventListener('focus', check);
-    opened?.addEventListener('message', changed);
+    const heard = () => changed();
+    opened?.addEventListener('message', heard);
     return () => {
       window.removeEventListener('focus', check);
-      opened?.removeEventListener('message', changed);
+      opened?.removeEventListener('message', heard);
     };
   }, [status, refresh, changed]);
 
   const value = useMemo(() => ({ ...state, refresh, signOut, announce, endSession, clearNotice, cancelCheck }), [state, refresh, signOut, announce, endSession, clearNotice, cancelCheck]);
+  // The cover takes the keyboard, and keeps it when "Try again" goes away (review-6w9 n-2).
+  const coverBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (cover) coverBox.current?.focus();
+  }, [cover]);
+
   return (
     <Ctx.Provider value={value}>
       {cover ? (
-        <PageState
-          title="Checking your sign-in"
-          message={cover === 'failed' ? 'We could not check who is signed in. Nothing is shown or saved until we can.' : 'Checking who is signed in…'}
-          onRetry={cover === 'failed' ? () => void refresh() : undefined}
-        />
+        <div ref={coverBox} tabIndex={-1}>
+          <PageState
+            title="Checking your sign-in"
+            message={cover === 'failed' ? 'We could not check who is signed in. Nothing is shown or saved until we can.' : 'Checking who is signed in…'}
+            onRetry={cover === 'failed' ? () => void refresh() : undefined}
+          />
+        </div>
+      ) : null}
+      {moved && !cover ? (
+        <div className="wrap">
+          <Notice tone="error">{MOVED_ACCOUNT}</Notice>
+          <div className="actions"><Button variant="secondary" onClick={() => setMoved(false)}>Dismiss</Button></div>
+        </div>
       ) : null}
       <div key={page} hidden={cover !== null} inert={cover !== null} style={cover ? undefined : { display: 'contents' }}>
         {children}

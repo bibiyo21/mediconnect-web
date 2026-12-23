@@ -38,6 +38,8 @@ export function ContactChange({ kind }: { kind: ContactKind }) {
   // It was saved after all, as the account read again shows (only an email address is shown whole).
   const saved = unsure && kind === 'email' && current?.toLowerCase() === contact.trim().toLowerCase();
   const shown = saved ? 'done' : step;
+  // Kept until the change is known to be saved, so "Send a new code" still works (review-6w9 m-5).
+  if (saved && password) setPassword('');
   const form = useFocusFirstError(errors);
   const heading = useRef<HTMLHeadingElement>(null);
   const firstStep = useRef(true);
@@ -126,7 +128,6 @@ export function ContactChange({ kind }: { kind: ContactKind }) {
         if (!outcomeUnknown(error) || error instanceof SignInChanged) throw error;
         // It may have been saved: show what the server has now.
         await refresh();
-        setPassword('');
         setUnsure(true);
         setFormError(CONTACT_UNKNOWN);
         return;

@@ -27,8 +27,12 @@ async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean
     if (!state.signedIn) return no(401, 'Unauthenticated.');
     if (path === '/auth/me') return ok(account);
     if (path === '/notifications') return ok([]);
+    if (path === '/notifications/unread-count') return ok({ unread_count: 0 });
     if (state.down) return no(500, 'Server error.');
     switch (`${method} ${path}`) {
+      case 'POST /auth/change-password':
+        if (body.current_password !== 'synthetic-pass-1') return no(422, 'Validation failed', { current_password: ['The password is incorrect.'] });
+        return ok(null);
       case 'GET /patients/me': return ok(profile);
       case 'PATCH /patients/me': return ok({ ...profile, ...body });
       case 'GET /auth/devices': return ok(state.devices);
@@ -62,6 +66,7 @@ const PAGES = [
   ['/account/phone-alerts', 'Phone alerts'],
   ['/account/family', 'Family members'],
   ['/account/delete', 'Delete your account'],
+  ['/account/password', 'Change your password'],
   ['/account/contact', 'Your email address'],
 ] as const;
 
@@ -98,6 +103,34 @@ test('edit details by keyboard', async ({ page }) => {
   await page.getByRole('button', { name: 'Save changes' }).press('Enter');
   await expect(page.getByText('Your details were saved.')).toBeVisible();
   expect(api.writes).toHaveLength(1);
+});
+
+test('change the password by keyboard', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/account');
+  await page.getByRole('link', { name: 'Change password' }).click();
+  await checkPage(page, 'Change your password');
+  await page.getByLabel('Current password').fill('wrong-pass-1');
+  await page.getByLabel('New password', { exact: true }).fill('synthetic-pass-2');
+  await page.getByLabel('Confirm new password').fill('synthetic-pass-2');
+  await page.getByRole('button', { name: 'Change password' }).press('Enter');
+  await expect(page.getByLabel('Current password')).toBeFocused();
+  await checkPage(page, 'Change your password');
+  await page.getByLabel('Current password').fill('synthetic-pass-1');
+  await page.getByRole('button', { name: 'Change password' }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Your password was changed' })).toBeFocused();
+  await checkPage(page, 'Your password was changed');
+});
+
+test('a lost answer to the deletion request is looked up', async ({ page }) => {
+  await mockApi(page);
+  await page.route('**/api/v1/auth/account/deletion-request', (route) => (route.request().method() === 'POST' ? route.abort() : route.fallback()));
+  await page.route('**/api/v1/auth/account/deletion-status', (route) => route.fulfill(json({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' })));
+  await page.goto('/account/delete');
+  await page.getByLabel(/I understand/).check();
+  await page.getByLabel('Password').fill('synthetic-pass-1');
+  await page.getByRole('button', { name: 'Delete my account' }).click();
+  await expect(page.getByText(/scheduled for deletion on .*Jan 22, 2027/)).toBeVisible();
 });
 
 test('see devices and sign one out', async ({ page }) => {

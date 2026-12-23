@@ -249,3 +249,21 @@ describe('the payment return page', () => {
     expect(screen.getByText(/We found no payment/)).toBeTruthy();
   });
 });
+
+describe('"Send a new code" after a lost answer (review-6w9 m-5)', () => {
+  it('still has the password', async () => {
+    vi.useFakeTimers();
+    session.refresh.mockReset();
+    try {
+      routes['PUT /auth/contact'] = ['network'];
+      await toCode();
+      type('6-digit code', '123456');
+      await press('Save new email address');
+      for (let i = 0; i < 90; i += 1) await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      await press('Send a new code');
+      expect(sent('POST /auth/contact/otp')[1].body).toEqual({ email: 'new@example.test', current_password: 'synthetic-pass-1' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

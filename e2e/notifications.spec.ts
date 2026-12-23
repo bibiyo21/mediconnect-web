@@ -34,6 +34,7 @@ async function mockApi(page: Page, options: { items?: object[]; fail?: boolean }
     if (state.who === 'B' && state.holdB) await state.holdB;
     const mine = state.who === 'A' ? state.items : [];
     const unread = mine.length ? 1 : 0;
+    if (path === '/notifications/unread-count') return ok({ unread_count: unread });
     if (url.searchParams.get('cursor') === 'two') return ok([note(3, { title: 'Appointment moved' })], { next_cursor: null, unread_count: unread });
     return ok(mine, { next_cursor: mine.length ? 'two' : null, unread_count: unread });
   });

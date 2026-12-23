@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useSession } from '@/lib/session';
 
 /** What GET /auth/me returns, and no more (the mobile number arrives already masked). */
@@ -23,7 +24,10 @@ export function ProfileSummary() {
           </div>
         ))}
       </dl>
-      <p className="muted small">Editing your details on this website is not available yet.</p>
+      <div className="actions">
+        <Link className="button" href="/account/profile">Edit your details</Link>
+        <Link href="/account/delete">Delete my account</Link>
+      </div>
     </>
   );
 }

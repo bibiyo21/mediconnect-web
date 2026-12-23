@@ -7,13 +7,16 @@ import { Button, Notice, PageState } from '@/components/ui';
 import { ApiError, userMessage } from '@/lib/api';
 import { UnreadContext, useUnreadCount } from './unread';
 import { signInHref } from '@/lib/next';
-import { SIGNED_OUT, useSession } from '@/lib/session';
+import { SESSION_ENDED, useSession } from '@/lib/session';
 
 const SECTIONS = [
   { href: '/account', label: 'Profile' },
   { href: '/account/appointments', label: 'My appointments' },
+  { href: '/account/family', label: 'Family members' },
   { href: '/account/hmo-cards', label: 'HMO cards' },
   { href: '/account/notifications', label: 'Notifications' },
+  { href: '/account/phone-alerts', label: 'Phone alerts' },
+  { href: '/account/devices', label: 'Devices' },
 ];
 
 /** Signed-in shell. The redirect is a convenience: the API authorizes every request itself. */
@@ -27,7 +30,7 @@ export function AccountShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     // A deep link comes back after sign-in; signing out on purpose does not.
     // Only from an account page: this shell can see the new path before it unmounts, and must not redirect twice.
-    if (status === 'signedOut' && pathname.startsWith('/account')) router.replace(notice !== SIGNED_OUT && pathname !== '/account' ? signInHref(pathname) : '/sign-in');
+    if (status === 'signedOut' && pathname.startsWith('/account')) router.replace((notice === null || notice === SESSION_ENDED) && pathname !== '/account' ? signInHref(pathname) : '/sign-in');
   }, [status, notice, pathname, router]);
 
   if (status === 'unavailable') return <PageState title="My account" message="We could not load your account. Check your connection and try again." onRetry={() => void refresh()} />;

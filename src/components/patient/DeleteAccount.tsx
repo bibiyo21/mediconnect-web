@@ -1,0 +1,78 @@
+'use client';
+
+/**
+ * Ask to delete the account (POST /auth/account/deletion-request, D-38). The server asks for the password
+ * again, signs out every device and waits 30 days; signing in before then cancels the request.
+ */
+import Link from 'next/link';
+import { useState, type FormEvent } from 'react';
+import { Button, Notice, TextField, useFocusFirstError } from '@/components/ui';
+import { ApiError, post, serverFieldErrors, userMessage } from '@/lib/api';
+import { formatDate, outcomeUnknown } from '@/lib/appointments';
+import { useSession } from '@/lib/session';
+import type { Errors } from '@/lib/validation';
+
+const CONFIRM = 'I understand my account will be deleted after 30 days unless I sign in again.';
+
+export function DeleteAccount() {
+  const { refresh, endSession } = useSession();
+  const [understood, setUnderstood] = useState(false);
+  const [password, setPassword] = useState('');
+  const [errors, setErrors] = useState<Errors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const form = useFocusFirstError(errors);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const found: Errors = {};
+    if (!understood) found.understood = 'Confirm that you understand what happens to your account.';
+    if (!password) found.current_password = 'Enter your password.';
+    setErrors(found);
+    setFormError(null);
+    if (Object.keys(found).length) return;
+    setBusy(true);
+    try {
+      const { deletion_scheduled_for: on } = await post('/auth/account/deletion-request', { current_password: password });
+      endSession(`Your account is scheduled for deletion on ${formatDate(on)}. You are signed out on every device. Sign in before then to keep it.`);
+    } catch (error) {
+      setBusy(false);
+      const server = serverFieldErrors(error, { current_password: 'current_password' });
+      setErrors(server);
+      if (error instanceof ApiError && error.status === 401) void refresh();
+      if (outcomeUnknown(error)) {
+        setFormError(`${userMessage(error)} We could not confirm whether your request was received. If it was, you are now signed out.`);
+        void refresh();
+      } else if (!server.current_password) {
+        setFormError(userMessage(error));
+      }
+    }
+  };
+
+  return (
+    <div className="wrap">
+      <h1>Delete your account</h1>
+      <ul>
+        <li>You are signed out on every device right away.</li>
+        <li>Your account is deleted after 30 days. Signing in before then cancels the deletion.</li>
+        <li>After that, your name, contact details, address and the family members only you manage are removed for good.</li>
+        <li>Records the law requires us to keep, such as consent records, are kept without your contact details.</li>
+      </ul>
+      <form ref={form} noValidate className="booking" onSubmit={(e) => void submit(e)}>
+        <div className="field">
+          <label className="checkbox">
+            <input type="checkbox" checked={understood} aria-invalid={errors.understood ? true : undefined} aria-describedby={errors.understood ? 'understood-error' : undefined} onChange={(e) => setUnderstood(e.target.checked)} />
+            <span>{CONFIRM}</span>
+          </label>
+          {errors.understood ? <p id="understood-error" className="field-error">{errors.understood}</p> : null}
+        </div>
+        <TextField label="Password" type="password" autoComplete="current-password" hint="Enter your password to confirm it is you." value={password} error={errors.current_password} onChange={(e) => setPassword(e.target.value)} />
+        {formError ? <Notice tone="error">{formError}</Notice> : null}
+        <div className="actions">
+          <Button type="submit" loading={busy}>{busy ? 'Sending…' : 'Delete my account'}</Button>
+          <Link href="/account">Keep my account</Link>
+        </div>
+      </form>
+    </div>
+  );
+}

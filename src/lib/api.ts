@@ -113,11 +113,18 @@ type PatchPath = { [P in keyof paths]: paths[P] extends { patch: object } ? P : 
 type PatchBody<P extends PatchPath> = paths[P] extends { patch: { requestBody?: { content: { 'application/json': infer B } } } } ? B : never;
 
 export function patch<P extends PatchPath>(path: P, body: PatchBody<P>, options: CallOptions = {}): Promise<unknown> {
-  return write('PATCH', urlFor(path, options), body);
+  return write('PATCH', urlFor(path, options), body).then((r) => r.data);
+}
+
+type PutPath = { [P in keyof paths]: paths[P] extends { put: object } ? P : never }[keyof paths];
+type PutBody<P extends PutPath> = paths[P] extends { put: { requestBody?: { content: { 'application/json': infer B } } } } ? B : never;
+
+export function put<P extends PutPath>(path: P, body: PutBody<P>, options: CallOptions = {}): Promise<unknown> {
+  return write('PUT', urlFor(path, options), body).then((r) => r.data);
 }
 
 export function del<P extends DeletePath>(path: P, options: CallOptions = {}): Promise<unknown> {
-  return write('DELETE', urlFor(path, options), undefined);
+  return write('DELETE', urlFor(path, options), undefined).then((r) => r.data);
 }
 
 /** A message that is safe to show: never server internals. */

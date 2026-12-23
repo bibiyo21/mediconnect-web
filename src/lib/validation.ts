@@ -31,6 +31,11 @@ export function contactError(contact: string): string | undefined {
   return undefined;
 }
 
+/** A Philippine mobile number, as the server's PhoneNumber rule takes it. */
+export function mobileError(value: string): string | undefined {
+  return PH_MOBILE.test(value.replace(/[\s\-.()]/g, '')) ? undefined : 'Enter a valid Philippine mobile number (09XX XXX XXXX).';
+}
+
 export function codeError(code: string): string | undefined {
   return /^\d{6}$/.test(code.trim()) ? undefined : 'Enter the 6-digit code.';
 }

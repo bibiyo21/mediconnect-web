@@ -25,6 +25,8 @@ interface SessionValue {
   cancelCheck: () => void;
   /** Throws when the server could not end the session: the cookie is HttpOnly, so only the server can. */
   signOut: () => Promise<void>;
+  /** The server has already ended the session (account deletion): show signed out, with why. */
+  endSession: (notice: string) => void;
 }
 
 const Ctx = createContext<SessionValue | null>(null);
@@ -84,6 +86,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setState({ status: 'signedOut', account: null, notice: SIGNED_OUT });
   }, [cancelCheck]);
 
+  const endSession = useCallback((notice: string) => {
+    cancelCheck();
+    setState({ status: 'signedOut', account: null, notice });
+  }, [cancelCheck]);
+
   const clearNotice = useCallback(() => setState((prev) => (prev.notice ? { ...prev, notice: null } : prev)), []);
 
   // One check per page load, even when React runs the effect twice (development): a second answer
@@ -133,7 +140,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, [status, refresh]);
 
-  const value = useMemo(() => ({ ...state, refresh, signOut, clearNotice, cancelCheck }), [state, refresh, signOut, clearNotice, cancelCheck]);
+  const value = useMemo(() => ({ ...state, refresh, signOut, endSession, clearNotice, cancelCheck }), [state, refresh, signOut, endSession, clearNotice, cancelCheck]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

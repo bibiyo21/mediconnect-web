@@ -68,7 +68,8 @@ for (const [path] of PAGES) {
   test(`${path} sends a signed-out visitor to sign in`, async ({ page }) => {
     await mockApi(page, { signedIn: false });
     await page.goto(path);
-    await expect(page).toHaveURL(new RegExp('/sign-in\\?next='));
+    // The first visit to a page waits for the dev server to compile it.
+    await expect(page).toHaveURL(new RegExp('/sign-in\\?next='), { timeout: 15_000 });
   });
 }
 

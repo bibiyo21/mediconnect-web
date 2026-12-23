@@ -104,13 +104,31 @@ describe('sign in', () => {
   };
 
   it('closes the session of an account that still owes two-step setup', async () => {
-    server.routes['POST /auth/login'] = ok({ mfa: { setup_required: true } });
+    server.routes['POST /auth/login'] = ok({ mfa: { setup_required: true, setup_url: null } });
     server.routes['POST /auth/logout'] = ok(null);
     await mount(<SignInForm />);
     await signIn();
     expect(called('POST /auth/logout')).toHaveLength(1);
     expect(screen.getByRole('alert').textContent).toContain('two-step verification set up first');
     expect(screen.queryByRole('button', { name: 'Try signing out again' })).toBeNull();
+  });
+
+  it.each([
+    ['https://console.example.test/mfa/setup', 'https://console.example.test/mfa/setup'],
+    ['javascript:alert(1)', null],
+    ['not an address', null],
+    [null, null],
+  ])('says where two-step sign-in is set up (%s)', async (setup_url, href) => {
+    server.routes['POST /auth/login'] = ok({ mfa: { setup_required: true, setup_url } });
+    server.routes['POST /auth/logout'] = ok(null);
+    await mount(<SignInForm />);
+    await signIn();
+    const text = screen.getByRole('alert').textContent;
+    if (href) expect(screen.getByRole('link', { name: href }).getAttribute('href')).toBe(href);
+    else {
+      expect(text).toContain('the administration console; ask your administrator');
+      expect(screen.getByRole('alert').querySelector('a')).toBeNull();
+    }
   });
 
   it('says the session may still be open when that sign-out fails, and retries it', async () => {

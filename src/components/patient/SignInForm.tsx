@@ -13,7 +13,16 @@ import type { Errors } from '@/lib/validation';
 type LoginData = PostData<'/auth/login'> | PostData<'/auth/mfa/verify'>;
 
 const NO_SESSION = 'Your details were accepted, but this browser did not keep you signed in. Allow cookies and try again.';
-const MFA_SETUP = 'This account needs two-step verification set up first. That cannot be done on this website.';
+const MFA_SETUP = 'This account needs two-step verification set up first. That cannot be done on this website. Set it up in';
+
+/** Only a web address is linked; anything else counts as no address. */
+function webAddress(value: string | null): string | null {
+  try {
+    return value && ['http:', 'https:'].includes(new URL(value).protocol) ? value : null;
+  } catch {
+    return null;
+  }
+}
 const STILL_SIGNED_IN = 'We could not finish signing you out of this browser, so the session can stay open until it expires.';
 
 /** Ends the server session; false when it may still be open. */
@@ -38,6 +47,7 @@ export function SignInForm() {
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [leftOpen, setLeftOpen] = useState(false);
+  const [mfaSetup, setMfaSetup] = useState<{ url: string | null } | null>(null);
   const form = useFocusFirstError(errors);
 
   useEffect(() => {
@@ -53,6 +63,7 @@ export function SignInForm() {
     setBusy(true);
     setErrors({});
     setFormError(null);
+    setMfaSetup(null);
     try {
       await action();
     } catch (error) {
@@ -77,7 +88,7 @@ export function SignInForm() {
       setPassword('');
       setChallengeId(null);
       setCode('');
-      setFormError(MFA_SETUP);
+      setMfaSetup({ url: webAddress(data.mfa.setup_url) });
       setLeftOpen(!closed);
       return;
     }
@@ -132,8 +143,13 @@ export function SignInForm() {
   return (
     <form key="password" ref={form} className="form-card" method="post" onSubmit={submit} noValidate>
       <h1>Sign in</h1>
-      {notice && !formError ? <Notice tone={notice === SIGNED_OUT || notice === SIGNED_OUT_BROWSER ? 'success' : 'info'}>{notice}</Notice> : null}
+      {notice && !formError && !mfaSetup ? <Notice tone={notice === SIGNED_OUT || notice === SIGNED_OUT_BROWSER ? 'success' : 'info'}>{notice}</Notice> : null}
       {formError ? <Notice tone="error">{formError}</Notice> : null}
+      {mfaSetup ? (
+        <Notice tone="error">
+          {MFA_SETUP} {mfaSetup.url ? <>the administration console: <a href={mfaSetup.url} target="_blank" rel="noopener noreferrer">{mfaSetup.url}</a> (opens a new tab).</> : 'the administration console; ask your administrator.'}
+        </Notice>
+      ) : null}
       {leftOpen ? (
         <>
           <Notice tone="error">{STILL_SIGNED_IN}</Notice>

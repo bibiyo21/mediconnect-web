@@ -22,7 +22,7 @@ const base = {
 };
 
 async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean; confirmed?: boolean; move?: [number, string, string, string?][]; payment?: boolean; proposal?: boolean; refundChanges?: boolean } = {}) {
-  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [], moveRefused: false, payment: null as null | 'PENDING' | 'PAID', answered: null as null | 'accept' | 'decline', lostAccept: true, refundChanged: false, cancels: [] as unknown[] };
+  const state = { signedIn: options.signedIn ?? false, cancelled: false, keys: [] as (string | undefined)[], book: options.book ?? [], lostHold: options.lostHold ?? false, move: options.move ?? [], moveRefused: false, payment: null as null | 'PENDING' | 'PAID', answered: null as null | 'accept' | 'decline', lostAccept: true, refundChanged: false, cancels: [] as unknown[], cancelRequested: false };
   const holdExpires = () => new Date(Date.now() + 600_000).toISOString();
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
@@ -66,9 +66,10 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
         return ok({ ...paymentOf('PENDING'), status: 'CANCELLED', next_action: null, can_start_payment: true });
       case 'POST /payments':
         state.payment = 'PENDING';
+        state.cancelRequested = false;
         return ok(paymentOf('PENDING'), 201);
       case `GET /appointments/${APPOINTMENT}/payment`:
-        return state.payment ? ok(paymentOf(state.payment)) : fail(404, 'NOT_FOUND', 'Not found.');
+        return state.payment ? ok({ ...paymentOf(state.payment), ...(state.cancelRequested ? { cancel_requested: true, next_action: null } : {}) }) : fail(404, 'NOT_FOUND', 'Not found.');
       case 'GET /appointments':
         return ok([{ ...appointment, has_open_reschedule_proposal: Boolean(options.proposal) && state.answered === null }], 200, { next_cursor: null });
       case `POST /appointments/${APPOINTMENT}/reschedule-proposals/pr1/accept`:
@@ -120,7 +121,7 @@ function paymentOf(status: 'PENDING' | 'PAID') {
   return {
     id: 'pay1', payable_type: 'APPOINTMENT', payable_id: APPOINTMENT, method: 'GCASH', amount: base.fee, status,
     appointment_status: paid ? 'CONFIRMED' : 'PENDING_PAYMENT', expires_at: new Date(Date.now() + 900_000).toISOString(), paid_at: paid ? new Date().toISOString() : null,
-    next_action: paid ? null : { type: 'REDIRECT', url: 'https://fake-gateway.invalid/checkout/fake_pay_1' }, refund: null, can_start_payment: false,
+    next_action: paid ? null : { type: 'REDIRECT', url: 'https://fake-gateway.invalid/checkout/fake_pay_1' }, refund: null, can_start_payment: false, cancel_requested: false,
   };
 }
 
@@ -364,8 +365,13 @@ test('after cancelled money was returned, a new payment is offered when the serv
 });
 
 test('a cancel with no answer holds back the payment link until the patient goes on with it', async ({ page }) => {
-  await mockApi(page, { signedIn: true });
-  await page.route(/:3999\/api\/v1\/payments\/pay1\/cancel$/, (route) => (route.request().method() === 'OPTIONS' ? route.fallback() : route.abort()));
+  const api = await mockApi(page, { signedIn: true });
+  await page.route(/:3999\/api\/v1\/payments\/pay1\/cancel$/, (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fallback();
+    // The server records the request; its answer is lost.
+    api.cancelRequested = true;
+    return route.abort();
+  });
   await page.goto(`/account/appointments/${APPOINTMENT}`);
   await page.getByLabel('Payment method').selectOption('GCASH', { timeout: 15_000 });
   await page.getByRole('button', { name: 'Continue to payment' }).click();
@@ -373,6 +379,11 @@ test('a cancel with no answer holds back the payment link until the patient goes
   await page.getByRole('button', { name: 'Yes, cancel the payment' }).press('Enter');
   await expect(page.getByText(/money paid for it may be returned/)).toBeVisible();
   const link = page.getByRole('link', { name: 'Open the payment page (new tab)' });
+  await expect(link).toHaveCount(0);
+  await checkPage(page);
+  // A reload keeps nothing in the browser: the words come from the server.
+  await page.reload();
+  await expect(page.getByText(/You asked to cancel this payment/)).toBeVisible({ timeout: 15_000 });
   await expect(link).toHaveCount(0);
   await checkPage(page);
   await page.getByRole('button', { name: 'Continue with this payment' }).press('Enter');

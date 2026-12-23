@@ -85,8 +85,6 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   const [busy, setBusy] = useState(false);
   const [stopped, setStopped] = useState(false);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
-  // A cancel that got no answer still counts on the server until the payment is gone on with (POST /payments).
-  const [cancelUnsure, setCancelUnsure] = useState<string | null>(null);
   // The server accepted this visit's cancel: late money for it goes back, whatever status the payment closed with.
   const [gaveUp, setGaveUp] = useState<string | null>(null);
   const cancelKey = useIdempotencyKey();
@@ -166,7 +164,6 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
       const data = (await post('/payments', { payable_type: 'APPOINTMENT', payable_id: id, method: chosen }, { idempotencyKey: key.keyFor(`${id}:${chosen}`) })) as Payment;
       key.settle();
       setUnknown(false);
-      setCancelUnsure(null);
       turn.current++; // an older poll must not overwrite this answer
       setPayment(data);
       heading.current?.focus();
@@ -211,14 +208,16 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
       turn.current++; // an older poll must not overwrite this answer
       setPayment(data);
       setUnknown(false);
-      setCancelUnsure(null);
       setGaveUp(paymentId);
       heading.current?.focus();
       await onChanged();
     } catch (error) {
       cancelKey.settle(error);
       if (error instanceof ApiError && error.status === 401) void refresh();
-      if (inDoubt(error)) setCancelUnsure(paymentId);
+      if (inDoubt(error)) {
+        // The held link may already be cancelled: drop it until the server answers again (a failed read keeps this).
+        setPayment((p) => (typeof p === 'object' ? { ...p, next_action: null } : p));
+      }
       setMessage(
         error instanceof ApiError && error.reasonCode === 'payment_already_paid' ? 'This payment was already made, so it cannot be cancelled.'
           : error instanceof ApiError && error.reasonCode === 'payment_not_cancellable' ? 'The payment provider could not cancel this payment yet. Check its status and try again.'
@@ -245,7 +244,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   }
 
   const current = typeof payment === 'object' ? payment : null;
-  const unsure = open && current?.id === cancelUnsure;
+  const unsure = open && !!current?.cancel_requested;
   const link = current && !unsure && unpaid && canPay ? safeLink(current.next_action) : null;
   // The server gave a link we will not follow: asking again returns the same one.
   const refused = !unsure && canPay && !link && unpaid && !!current?.next_action?.url && current.next_action.type !== 'NONE';

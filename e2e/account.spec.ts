@@ -6,7 +6,7 @@ const account = { id: '01a1ed01-0000-7000-8000-00000000u001', email: 'juan.testp
 const CSRF = 'e2e-csrf-token';
 const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
 
-async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean; mfa?: boolean } = {}) {
+async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean; mfa?: boolean; setup?: string | null } = {}) {
   const state = { signedIn: options.signedIn ?? false, down: options.down ?? false, csrf: [] as (string | undefined)[], reset: [] as object[] };
   // The API's XSRF-TOKEN cookie is readable by the site by design; the session cookie (HttpOnly) is not simulated.
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: CSRF, domain: 'localhost', path: '/' }]);
@@ -35,6 +35,7 @@ async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean
       case '/auth/login':
         if (body.password !== 'synthetic-pass-1') return fail(401, 'The credentials are incorrect.');
         if (options.mfa) return ok({ mfa_required: true, mfa_challenge_id: 'm1', mfa_challenge_expires_at: '2026-12-08T00:05:00Z' });
+        if (options.setup !== undefined) return ok({ user: account, mfa: { setup_required: true, setup_url: options.setup } });
         state.signedIn = true;
         return ok({ user: account, mfa: { setup_required: false } });
       case '/auth/reset-password':
@@ -193,3 +194,21 @@ test('the two-step verification form is accessible and fits the screen', async (
   await expect(page.getByLabel('Code')).toBeFocused();
   await checkPage(page, 'Two-step verification');
 });
+
+for (const [name, url] of [['named and linked', `https://console.example.test/mfa/setup/${'very-long-part-'.repeat(6)}`], ['unknown', null]] as const) {
+  test(`a sign-in that owes two-step setup says where: address ${name}`, async ({ page }) => {
+    await mockApi(page, { setup: url });
+    await page.goto('/sign-in');
+    await page.getByLabel('Email or mobile number').fill('juan@example.test');
+    await page.getByLabel('Password').fill('synthetic-pass-1');
+    await page.getByLabel('Password').press('Enter');
+    const alert = page.getByRole('alert').filter({ hasText: 'two-step verification set up first' });
+    await expect(alert).toBeVisible();
+    if (url) await expect(alert.getByRole('link', { name: url })).toHaveAttribute('href', url);
+    else {
+      await expect(alert).toContainText('the administration console; ask your administrator');
+      await expect(alert.getByRole('link')).toHaveCount(0);
+    }
+    await checkPage(page, 'Sign in');
+  });
+}

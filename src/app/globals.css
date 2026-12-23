@@ -63,7 +63,7 @@ main { max-width: var(--size-content-max); margin: 0 auto; padding: var(--space-
 .small { font-size: var(--font-size-small); }
 .empty { padding: var(--space-6); text-align: center; color: var(--color-text-muted); }
 .notice--error { background: var(--color-error-soft); }
-.form-card .notice { padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-info-soft); }
+.form-card .notice { overflow-wrap: anywhere; padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-info-soft); }
 .form-card .notice--success { background: var(--color-success-soft); }
 .form-card .notice--error { background: var(--color-error-soft); }
 .page-links { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin: var(--space-6) 0; }

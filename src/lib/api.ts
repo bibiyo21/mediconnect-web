@@ -31,6 +31,8 @@ export class ApiError extends Error {
     /** The envelope's `code` (SLOT_UNAVAILABLE, ...) and finer `reason_code`. */
     readonly code?: string,
     readonly reasonCode?: string,
+    /** The answer was the API's own envelope, not a firewall's or a proxy's page. */
+    readonly fromApi = false,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -112,7 +114,8 @@ async function request<T>(url: string, init: RequestInit, { onSend, anySession }
     // Nor on the deletion lookup: it is asked after the server has already signed the person out.
     const exempt = path.endsWith('/auth/me') || path.endsWith('/sanctum/csrf-cookie') || path.endsWith('/auth/account/deletion-status');
     let headers = init.headers as Record<string, string> | undefined;
-    if (!exempt && !anySession && session) {
+    // Only a sign-out may go without naming the account, whatever a caller passes (review-6w11 n-6).
+    if (!exempt && !(anySession && path.endsWith('/auth/logout')) && session) {
       // Signing out is never held back: the header already stops it from ending somebody else's session.
       const wait = session.confirm((init.method ?? 'GET') !== 'GET' && !path.endsWith('/auth/logout'), controller.signal);
       if (wait) await wait;
@@ -139,7 +142,7 @@ async function request<T>(url: string, init: RequestInit, { onSend, anySession }
     session?.changed((init.method ?? 'GET') !== 'GET');
     throw new SignInChanged();
   }
-  if (!response.ok) throw new ApiError(response.status, body?.message ?? 'The request failed.', body?.errors, body?.code, body?.reason_code);
+  if (!response.ok) throw new ApiError(response.status, body?.message ?? 'The request failed.', body?.errors, body?.code, body?.reason_code, (body as { success?: boolean } | null)?.success === false);
   return body ?? {};
 }
 

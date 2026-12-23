@@ -231,9 +231,8 @@ describe('a refused account (m-4)', () => {
   const leaves = async () => {
     expect(screen.getByRole('alert').textContent).toContain(SUSPENDED);
     calls = [];
-    routes['GET /auth/me'] = refuse(401);
     await act_(() => fireEvent.click(button()));
-    expect(calls.map((c) => [c.route, c.account])).toEqual([['POST /auth/logout', null]]);
+    expect(calls.map((c) => [c.route, c.account])).toEqual([['GET /auth/me', null], ['POST /auth/logout', null]]);
   };
 
   it('is told why on the sign-in page, and can sign this browser out', async () => {

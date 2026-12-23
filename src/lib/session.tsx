@@ -84,29 +84,36 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
   const deletionWarning = useCallback(() => (deletion.receipt ? DELETION_NOT_CONFIRMED : elsewhere.current ? DELETION_ELSEWHERE : null), []);
 
+  /** "Sign out of this browser" on its way: aborted as soon as somebody may have signed in (review-6w11 m-1). */
+  const leaving = useRef<AbortController | null>(null);
+  const stopLeaving = useCallback(() => leaving.current?.abort(), []);
+  const startLeaving = useCallback(() => (leaving.current = new AbortController()), []);
+
   // Who the server last said is signed in here (undefined: not known). A change starts a new sign-in number.
   const who = useRef<string | null | undefined>(undefined);
   const became = useCallback((id: string | null, quiet = false) => {
     // Somebody signed in: an earlier deletion question is over (signing in cancels one).
     if (id !== null && who.current !== id) signedInAgain();
+    if (id !== null) stopLeaving();
     if (who.current !== undefined && who.current !== id) {
       startSignIn();
       // Not when another window told us: an echo would cover the window where somebody has just signed in.
       if (!quiet) channel.current?.postMessage('changed');
     }
     who.current = id;
-  }, [signedInAgain]);
+  }, [stopLeaving, signedInAgain]);
 
   /** The server's reason while the account is refused: nothing is written then, except a sign-out. */
   const refusedAccount = useRef<string | null>(null);
 
   const announce = useCallback(() => {
     channel.current?.postMessage('changed');
+    stopLeaving();
     if (who.current) startSignIn();
     who.current = undefined;
     refusedAccount.current = null;
     signedInAgain();
-  }, [signedInAgain]);
+  }, [stopLeaving, signedInAgain]);
 
   // The cover: the page stays mounted, hidden and unusable, until the check says whose it is.
   const [cover, setCover] = useState<'checking' | 'failed' | null>(null);
@@ -172,8 +179,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         next = { status: 'signedIn', account };
       } catch (error) {
         const answered = error instanceof ApiError ? error.status : 0;
-        if (answered === 403) reason = (error as ApiError).message;
-        next = { status: answered === 401 ? 'signedOut' : answered === 403 ? 'refused' : 'unavailable', account: null };
+        // A 403 from a firewall or a proxy is no answer about the account (review-6w11 n-1).
+        const barred = answered === 403 && (error as ApiError).fromApi;
+        if (barred) reason = (error as ApiError).message;
+        next = { status: answered === 401 ? 'signedOut' : barred ? 'refused' : 'unavailable', account: null };
       } finally {
         clearTimeout(limit);
       }
@@ -225,12 +234,29 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     uncover();
   }, [cancelCheck, became, uncover, deletionWarning]);
 
+  // The request names nobody, so it first asks whose session this is: it goes only while that is still refused.
   const signOutBrowser = useCallback(async () => {
-    try {
-      await post('/auth/logout', undefined, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), anySession: true });
-    } catch (error) {
-      // 401: there is no session left to end.
-      if (!(error instanceof ApiError && error.status === 401)) throw error;
+    const mine = startLeaving();
+    const found = await refresh();
+    // Somebody else is here (or is arriving): their page shows, and their session stays.
+    if (mine.signal.aborted || found === 'signedIn') return;
+    if (found === 'unavailable') throw notConfirmed();
+    if (found === 'refused') {
+      let late = false;
+      const limit = setTimeout(() => {
+        late = true;
+        mine.abort();
+      }, REQUEST_TIMEOUT_MS);
+      try {
+        await post('/auth/logout', undefined, { signal: mine.signal, anySession: true });
+        if (mine.signal.aborted) return;
+      } catch (error) {
+        if (mine.signal.aborted && !late) return;
+        // 401: there is no session left to end.
+        if (!(error instanceof ApiError && error.status === 401)) throw error;
+      } finally {
+        clearTimeout(limit);
+      }
     }
     cancelCheck();
     refusedAccount.current = null;
@@ -239,7 +265,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setMoved(false);
     setState({ status: 'signedOut', account: null, notice: SIGNED_OUT_BROWSER });
     uncover();
-  }, [cancelCheck, became, uncover]);
+  }, [startLeaving, refresh, cancelCheck, became, uncover]);
 
   const endSession = useCallback((notice: string) => {
     cancelCheck();
@@ -275,6 +301,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [status]);
   const changed = useCallback((refusedWrite?: boolean) => {
     if (refusedWrite) refused.current = true;
+    stopLeaving();
     // `who`, not the rendered status: React may not have caught up with the last check yet (review-6w9 m-2).
     if (typeof who.current === 'string') {
       if (!lifted.current) {
@@ -286,7 +313,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       who.current = undefined;
     }
     void refresh();
-  }, [refresh]);
+  }, [stopLeaving, refresh]);
 
   // Before the pages' own effects can send anything on a rebuild; the first check is exempt.
   useEffect(() => {

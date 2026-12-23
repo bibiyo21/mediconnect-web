@@ -13,3 +13,5 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 UI work follows `docs/design-system.md` in the mediconnect-docs repository (tokens, components, accessibility). Use semantic tokens, reuse shared primitives, and add a Playwright smoke spec (with the axe scan) for every new screen or page.
 
 Use the CSS variables from `@mediconnect/design-system` (`var(--color-*)`, `var(--space-*)`, `var(--radius-*)`). Never hard-code hex, px spacing or fonts. Change token values only in `mediconnect-shared/packages/design-system/src/tokens.ts`, then run `pnpm build` there.
+
+Loading, images, lists, pending states and optimistic updates follow `docs/development/performance-engineering-standards.md` in the mediconnect-docs repository.

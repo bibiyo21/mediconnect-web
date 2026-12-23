@@ -5,6 +5,7 @@ import { DeviceList } from '@/components/patient/DeviceList';
 import { FamilyMembers } from '@/components/patient/FamilyMembers';
 import { PhoneAlerts } from '@/components/patient/PhoneAlerts';
 import { ProfileForm } from '@/components/patient/ProfileForm';
+import { afterSignIn } from '@/lib/next';
 
 const session = vi.hoisted(() => ({ account: { id: 'u1', roles: ['PATIENT'] }, refresh: vi.fn(), endSession: vi.fn() }));
 vi.mock('@/lib/session', () => ({ useSession: () => session, REQUEST_TIMEOUT_MS: 10_000 }));
@@ -215,5 +216,13 @@ describe('family members', () => {
     expect(sent('DELETE /patients/me/dependents/k1')).toHaveLength(0);
     await press('Yes, remove');
     expect(sent('DELETE /patients/me/dependents/k1')).toHaveLength(1);
+  });
+});
+
+describe('return after sign-in', () => {
+  it('goes back to each account page, and nowhere else', () => {
+    for (const page of ['family', 'profile', 'devices', 'phone-alerts', 'delete', 'notifications', 'hmo-cards', 'appointments']) expect(afterSignIn(`?next=/account/${page}`)).toBe(`/account/${page}`);
+    expect(afterSignIn('?next=//evil.example.test')).toBe('/account');
+    expect(afterSignIn('?next=/account/deletex')).toBe('/account');
   });
 });

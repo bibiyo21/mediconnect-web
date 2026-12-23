@@ -124,13 +124,15 @@ export function NotificationList() {
   const markAllRead = async () => {
     const newest = shown.current[0]?.id;
     if (!newest) return;
+    // Only what is on screen now is shown as read: a notice loaded while this runs may be newer than `newest`.
+    const onScreen = new Set(shown.current.map((n) => n.id));
     setMarkingAll(true);
     setMarkError(null);
     try {
       const { data } = await postNotification('/notifications/read-all', { up_to_id: newest });
       const unread = (data as { unread_count: number }).unread_count;
       const at = new Date().toISOString();
-      change((items) => items.map((n) => ({ ...n, read_at: n.read_at ?? at })));
+      change((items) => items.map((n) => (onScreen.has(n.id) ? { ...n, read_at: n.read_at ?? at } : n)));
       lowest.current = unread;
       setCount(unread);
       // Something newer is unread: fetch it, so it can be seen.

@@ -51,7 +51,8 @@ describe('edit profile', () => {
     await show(<ProfileForm />);
     type('First name', 'Juanito');
     await press('Save changes');
-    expect(sent('PATCH /patients/me')[0].body).toEqual({ first_name: 'Juanito', middle_name: null, last_name: 'Testpatient', preferred_language: 'en', emergency_contact: null, address: null });
+    // Only what was changed, so an edit made on the phone meanwhile is not overwritten.
+    expect(sent('PATCH /patients/me')[0].body).toEqual({ first_name: 'Juanito' });
     expect(screen.getByText('Your details were saved.')).toBeTruthy();
     expect(session.refresh).toHaveBeenCalled();
   });
@@ -224,5 +225,68 @@ describe('return after sign-in', () => {
     for (const page of ['family', 'profile', 'devices', 'phone-alerts', 'delete', 'notifications', 'hmo-cards', 'appointments']) expect(afterSignIn(`?next=/account/${page}`)).toBe(`/account/${page}`);
     expect(afterSignIn('?next=//evil.example.test')).toBe('/account');
     expect(afterSignIn('?next=/account/deletex')).toBe('/account');
+  });
+});
+
+const bea = { id: 'k1', first_name: 'Ana', middle_name: null, last_name: 'Testpatient', date_of_birth: '2018-05-17', sex: null, relationship: 'CHILD', authorized_at: '2026-12-01T00:00:00Z' };
+const fillBea = () => {
+  type('First name', 'Bea');
+  type('Last name', 'Testpatient');
+  type('Date of birth', '2019-01-01');
+  type('Relationship to you', 'CHILD');
+  fireEvent.click(screen.getByRole('checkbox'));
+};
+
+describe('review-6w7', () => {
+  it('keeps the family form and its retry key when the add and the list both fail (m-3)', async () => {
+    routes['GET /patients/me/dependents'] = [ok([]), 'network'];
+    routes['POST /patients/me/dependents'] = ['network', ok(bea, 201)];
+    await show(<FamilyMembers />);
+    await press('Add a family member');
+    fillBea();
+    await press('Add family member');
+    expect((screen.getByLabelText('First name') as HTMLInputElement).value).toBe('Bea');
+    await press('Try again');
+    const [first, second] = sent('POST /patients/me/dependents');
+    expect(second.key).toBe(first.key);
+  });
+
+  it('refuses a birth date in the future without sending (m-5)', async () => {
+    routes['GET /patients/me/dependents'] = [ok([])];
+    await show(<FamilyMembers />);
+    await press('Add a family member');
+    fillBea();
+    type('Date of birth', '2999-01-01');
+    await press('Add family member');
+    expect(screen.getByText('The date of birth cannot be in the future.')).toBeTruthy();
+    expect(sent('POST /patients/me/dependents')).toHaveLength(0);
+  });
+
+  it('says when removing a family member fails, and returns the keyboard to the page (m-5, n-3)', async () => {
+    routes['GET /patients/me/dependents'] = [ok([bea])];
+    routes['DELETE /patients/me/dependents/k1'] = [refuse(422, 'They cannot be removed yet.')];
+    await show(<FamilyMembers />);
+    await press(/^Remove/);
+    await press('Yes, remove');
+    expect(screen.getByRole('alert').textContent).toContain('They cannot be removed yet.');
+    await press('Keep');
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }));
+  });
+
+  it('does not send a deletion without the tick, even with the password (m-5)', async () => {
+    await show(<DeleteAccount />);
+    type('Password', 'synthetic-pass-1');
+    await press('Delete my account');
+    expect(sent('POST /auth/account/deletion-request')).toHaveLength(0);
+    expect(screen.getByRole('link', { name: 'Cancel upcoming visits' })).toBeTruthy();
+  });
+
+  it('asks for the birth date instead of saying a cleared one was saved (n-1)', async () => {
+    routes['GET /patients/me'] = [ok(profile)];
+    await show(<ProfileForm />);
+    type('Date of birth', '');
+    await press('Save changes');
+    expect(screen.getByText('Enter your date of birth.')).toBeTruthy();
+    expect(sent('PATCH /patients/me')).toHaveLength(0);
   });
 });

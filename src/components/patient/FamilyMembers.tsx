@@ -29,6 +29,8 @@ export function FamilyMembers() {
   const [removing, setRemoving] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // While a save is on its way, another member cannot be opened: its form would be closed by the answer.
+  const [saving, setSaving] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
   const done = async (text: string) => {
@@ -47,6 +49,7 @@ export function FamilyMembers() {
       await done(`${fullName(d)} was removed from your account. Their records are kept.`);
     } catch (error) {
       setMessage({ tone: 'error', text: fail(error) });
+      heading.current?.focus();
       await reload();
     } finally {
       setBusy(false);
@@ -69,12 +72,19 @@ export function FamilyMembers() {
       ) : null}
       {loaded.state === 'ready' ? (
         <>
+          {loaded.stale ? (
+            <>
+              <Notice tone="error">{loaded.stale} The list below may be out of date.</Notice>
+              <Button variant="secondary" onClick={() => void reload()}>Load the list again</Button>
+            </>
+          ) : null}
           {editing ? (
             <MemberForm
               key={editing === 'new' ? 'new' : editing.id}
               member={editing === 'new' ? null : editing}
               fail={fail}
               onUnknown={reload}
+              onBusy={setSaving}
               onDone={done}
               onClose={() => { setEditing(null); heading.current?.focus(); }}
             />
@@ -92,13 +102,13 @@ export function FamilyMembers() {
                     <p id={`remove-${d.id}`}>Remove {fullName(d)}? You will no longer manage their care in MediConnect. Their records are kept and are not deleted.</p>
                     <div className="actions">
                       <Button loading={busy} onClick={() => void remove(d)} autoFocus>{busy ? 'Removing…' : 'Yes, remove'}</Button>
-                      <Button variant="secondary" disabled={busy} onClick={() => setRemoving(null)}>Keep</Button>
+                      <Button variant="secondary" disabled={busy} onClick={() => { setRemoving(null); heading.current?.focus(); }}>Keep</Button>
                     </div>
                   </div>
                 ) : (
                   <div className="actions">
-                    <Button variant="secondary" onClick={() => { setEditing(d); setMessage(null); }}>Edit<span className="sr-only"> {fullName(d)}</span></Button>
-                    <Button variant="secondary" onClick={() => { setRemoving(d.id); setMessage(null); }}>Remove<span className="sr-only"> {fullName(d)}</span></Button>
+                    <Button variant="secondary" disabled={saving} onClick={() => { setEditing(d); setMessage(null); }}>Edit<span className="sr-only"> {fullName(d)}</span></Button>
+                    <Button variant="secondary" disabled={saving} onClick={() => { setRemoving(d.id); setMessage(null); }}>Remove<span className="sr-only"> {fullName(d)}</span></Button>
                   </div>
                 )}
               </li>
@@ -110,10 +120,11 @@ export function FamilyMembers() {
   );
 }
 
-function MemberForm({ member, fail, onUnknown, onDone, onClose }: {
+function MemberForm({ member, fail, onUnknown, onBusy, onDone, onClose }: {
   member: Dependent | null;
   fail: (error: unknown) => string;
   onUnknown: () => Promise<void>;
+  onBusy: (busy: boolean) => void;
   onDone: (text: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -161,6 +172,7 @@ function MemberForm({ member, fail, onUnknown, onDone, onClose }: {
     setFormError(null);
     if (Object.keys(found).length) return;
     setBusy(true);
+    onBusy(true);
     const sex = (values.sex || null) as AddBody['sex'];
     const body: AddBody = unknown ?? { ...person(), sex, guardian_attestation: true, guardian_attestation_version: ATTESTATION_VERSION };
     try {
@@ -187,6 +199,7 @@ function MemberForm({ member, fail, onUnknown, onDone, onClose }: {
       }
     } finally {
       setBusy(false);
+      onBusy(false);
     }
   };
 

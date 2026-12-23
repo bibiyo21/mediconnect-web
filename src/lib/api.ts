@@ -37,12 +37,57 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The sign-in number: it goes up on every sign-in, sign-out and account change (lib/session.tsx calls
+ * `startSignIn`). Nothing sent or answered under an earlier number reaches the app: a write compares it after
+ * its CSRF request, every answer is compared again, and requests still open are aborted.
+ */
+let signIn = 0;
+const open = new Set<AbortController>();
+
+export const signInNumber = () => signIn;
+
+export function startSignIn(): void {
+  signIn += 1;
+  open.forEach((c) => c.abort());
+  open.clear();
+}
+
+export class SignInChanged extends Error {
+  constructor() {
+    super('Who is signed in changed, so this was stopped.');
+    this.name = 'SignInChanged';
+  }
+}
+
+const stillSignIn = (number: number) => {
+  if (number !== signIn) throw new SignInChanged();
+};
+
 type Envelope<T> = { data?: T; meta?: { next_cursor?: string | null; unread_count?: number }; message?: string; errors?: Record<string, string[]>; code?: string; reason_code?: string };
 
 /** Returns the envelope; throws ApiError for any refusal. Network failures reject as they are. */
 async function request<T>(url: string, init: RequestInit): Promise<Envelope<T>> {
-  const response = await fetch(url, { ...init, credentials: 'include', cache: 'no-store' });
-  const body = (await response.json().catch(() => null)) as Envelope<T> | null;
+  const number = signIn;
+  // Its own controller, aborted by `startSignIn` and by the caller's signal (no AbortSignal.any: Safari before 17.4).
+  const controller = new AbortController();
+  const stop = () => controller.abort(init.signal?.reason);
+  if (init.signal?.aborted) stop();
+  init.signal?.addEventListener('abort', stop);
+  open.add(controller);
+  let response: Response;
+  let body: Envelope<T> | null;
+  try {
+    response = await fetch(url, { ...init, signal: controller.signal, credentials: 'include', cache: 'no-store' });
+    body = (await response.json().catch(() => null)) as Envelope<T> | null;
+  } catch (error) {
+    stillSignIn(number);
+    throw error;
+  } finally {
+    open.delete(controller);
+    init.signal?.removeEventListener('abort', stop);
+  }
+  stillSignIn(number);
   if (!response.ok) throw new ApiError(response.status, body?.message ?? 'The request failed.', body?.errors, body?.code, body?.reason_code);
   return body ?? {};
 }
@@ -90,7 +135,10 @@ export async function getPage<P extends GetPath>(path: P, options: CallOptions =
 
 /** A state-changing call: fetches Sanctum's CSRF cookie first, then echoes it back in X-XSRF-TOKEN. */
 async function write<T>(method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, body: unknown, idempotencyKey?: string, signal?: AbortSignal): Promise<Envelope<T>> {
+  const number = signIn;
   await request(new URL('/sanctum/csrf-cookie', API_URL).toString(), { signal });
+  // The CSRF cookie belongs to whoever is signed in now, so it cannot stop an earlier person's form.
+  stillSignIn(number);
   const token = document.cookie.split('; ').find((c) => c.startsWith('XSRF-TOKEN='));
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (token) headers['X-XSRF-TOKEN'] = decodeURIComponent(token.slice('XSRF-TOKEN='.length));
@@ -129,6 +177,7 @@ export function del<P extends DeletePath>(path: P, options: CallOptions = {}): P
 
 /** A message that is safe to show: never server internals. */
 export function userMessage(error: unknown): string {
+  if (error instanceof SignInChanged) return error.message;
   if (error instanceof ApiError) {
     if (error.status >= 500) return 'Something went wrong on our side. Please try again.';
     if (error.status === 429) return 'Too many attempts. Please try again later.';

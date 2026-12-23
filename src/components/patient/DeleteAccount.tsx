@@ -7,11 +7,12 @@
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { Button, Notice, TextField, useFocusFirstError } from '@/components/ui';
-import { ApiError, post, serverFieldErrors, userMessage } from '@/lib/api';
+import { ApiError, post, serverFieldErrors, SignInChanged, signInNumber, userMessage } from '@/lib/api';
 import { formatDate, outcomeUnknown } from '@/lib/appointments';
-import { useSession } from '@/lib/session';
+import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 import type { Errors } from '@/lib/validation';
 
+const PROBABLY = 'Your deletion request was probably received. Check your email or messages. Signing in cancels it.';
 const CONFIRM = 'I understand my account will be deleted after 30 days unless I sign in again.';
 
 export function DeleteAccount() {
@@ -32,17 +33,21 @@ export function DeleteAccount() {
     setFormError(null);
     if (Object.keys(found).length) return;
     setBusy(true);
+    const number = signInNumber();
     try {
-      const { deletion_scheduled_for: on } = await post('/auth/account/deletion-request', { current_password: password });
+      const { deletion_scheduled_for: on } = await post('/auth/account/deletion-request', { current_password: password }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
       endSession(`Your account is scheduled for deletion on ${formatDate(on)}. You are signed out on every device. Sign in before then to keep it.`);
     } catch (error) {
+      // Somebody else may be signed in by now: this answer is not theirs to read.
+      if (error instanceof SignInChanged || number !== signInNumber()) return;
       setBusy(false);
       const server = serverFieldErrors(error, { current_password: 'current_password' });
       setErrors(server);
       if (error instanceof ApiError && error.status === 401) void refresh();
       if (outcomeUnknown(error)) {
         setFormError(`${userMessage(error)} We could not confirm whether your request was received. If it was, you are now signed out.`);
-        void refresh();
+        // Signed out after a lost answer: this page goes away, so the sign-in page has to say why.
+        if ((await refresh()) === 'signedOut') endSession(PROBABLY);
       } else if (!server.current_password) {
         setFormError(userMessage(error));
       }
@@ -53,6 +58,7 @@ export function DeleteAccount() {
     <div className="wrap">
       <h1>Delete your account</h1>
       <ul>
+        <li>Visits you have booked are not cancelled by this. <Link href="/account/appointments">Cancel upcoming visits</Link> first.</li>
         <li>You are signed out on every device right away.</li>
         <li>Your account is deleted after 30 days. Signing in before then cancels the deletion.</li>
         <li>After that, your name, contact details, address and the family members only you manage are removed for good.</li>

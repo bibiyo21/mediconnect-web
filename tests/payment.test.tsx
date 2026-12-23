@@ -292,9 +292,76 @@ describe('cancelling an open payment', () => {
 
   it('offers neither paying nor cancelling while finance checks a wrong amount', async () => {
     routes[PAYMENT] = [ok({ ...payment, status: 'FAILED', under_review: true, next_action: null })];
+    // What the server sends during a review: `pay` is not offered.
+    routes[APPOINTMENT] = [ok({ ...appointment, allowed_actions: ['cancel'] })];
     view();
-    expect(await screen.findByText('Our finance team is checking this payment. Do not pay again.')).toBeTruthy();
+    expect(await screen.findByText('We received a payment that does not match the amount. Our finance team is checking it. Do not pay again.')).toBeTruthy();
+    expect(screen.queryByText(/did not go through|not available|Try again later/)).toBeNull();
     expect(screen.queryByLabelText('Payment method')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Cancel this payment' })).toBeNull();
+  });
+
+  const confirmCancel = async () => {
+    await press('Cancel this payment');
+    await press('Yes, cancel the payment');
+  };
+  const cancels = () => calls.filter((c) => c.route === CANCEL);
+  const UNSURE = /We do not know whether the payment was cancelled/;
+
+  it('says an unanswered cancel is unknown and repeats it with the same key (review-6w7 m-5)', async () => {
+    routes[PAYMENT] = [ok(payment)];
+    routes[CANCEL] = ['network', 'network'];
+    view();
+    await screen.findByRole('button', { name: 'Cancel this payment' });
+    await confirmCancel();
+    expect(screen.getByText(UNSURE)).toBeTruthy();
+    expect(screen.queryByText('The payment was cancelled.')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Payment' }));
+    await confirmCancel();
+    expect(cancels()[1].key).toBe(cancels()[0].key);
+  });
+
+  it('drops the unknown message once the server says the payment is final (n-2)', async () => {
+    routes[PAYMENT] = [ok(payment), ok({ ...payment, status: 'CANCELLED', next_action: null })];
+    routes[CANCEL] = ['network'];
+    view();
+    await screen.findByRole('button', { name: 'Cancel this payment' });
+    await confirmCancel();
+    expect(screen.getByText('The payment was cancelled.')).toBeTruthy();
+    expect(screen.queryByText(UNSURE)).toBeNull();
+  });
+
+  it('says when the provider could not cancel yet, and "Keep it" keeps the keyboard in the section (m-5, n-3)', async () => {
+    routes[PAYMENT] = [ok(payment)];
+    routes[CANCEL] = [refuse(409, 'INVALID_STATE_TRANSITION', 'payment_not_cancellable')];
+    view();
+    await screen.findByRole('button', { name: 'Cancel this payment' });
+    await confirmCancel();
+    expect(screen.getByText('The payment provider could not cancel this payment yet. Check its status and try again.')).toBeTruthy();
+    await press('Cancel this payment');
+    await press('Keep it');
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Payment' }));
+  });
+
+  it('a status check asked for before the cancel cannot overwrite its answer (m-5)', async () => {
+    routes[PAYMENT] = [ok(payment)];
+    routes[CANCEL] = [ok({ ...payment, status: 'CANCELLED', next_action: null })];
+    view();
+    await screen.findByRole('button', { name: 'Cancel this payment' });
+    const real = globalThis.fetch;
+    let late!: () => void;
+    let held = false;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      if (!held && String(url).endsWith('/payment')) {
+        held = true;
+        await new Promise<void>((resolve) => { late = resolve; });
+        return Response.json(ok(payment)[1], { status: 200 });
+      }
+      return real(url, init);
+    });
+    await press('Check payment status');
+    await confirmCancel();
+    await act(async () => late());
+    expect(screen.getByText('The payment was cancelled.')).toBeTruthy();
   });
 });

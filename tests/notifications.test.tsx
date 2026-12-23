@@ -178,4 +178,16 @@ describe('NotificationList', () => {
     expect(screen.getByText('Title new')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /^Mark as read/ })).toHaveLength(1);
   });
+
+  it('shows as read only what was on screen when the button was pressed (review-6w7 n-4)', async () => {
+    api.getPage.mockResolvedValueOnce(page([note('b'), note('a')])).mockResolvedValueOnce(page([note('new'), note('b'), note('a')], null, 3)).mockRejectedValue(new TypeError('offline'));
+    const answer = later<object>();
+    api.postNotification.mockReturnValue(answer.promise);
+    show();
+    await screen.findByText('Title a');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' })); });
+    await backToTab();
+    await act(async () => { answer.resolve({ data: { unread_count: 1 }, unreadCount: null }); });
+    expect(screen.getAllByRole('button', { name: /^Mark as read/ })).toEqual([mark('new')]);
+  });
 });

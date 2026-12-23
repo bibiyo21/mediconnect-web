@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, userMessage } from '@/lib/api';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
-export type Loaded<T> = { state: 'loading' } | { state: 'error'; message: string } | { state: 'ready'; data: T };
+export type Loaded<T> = { state: 'loading' } | { state: 'error'; message: string } | { state: 'ready'; data: T; /** A later read failed: `data` is what the server said before. */ stale?: string };
 
 export const NO_PROFILE = 'This account has no patient profile, so there is nothing to show here.';
 
@@ -22,7 +22,9 @@ export function useAccountData<T>(read: (signal: AbortSignal) => Promise<T>) {
       if (mine === turn.current) setLoaded({ state: 'ready', data });
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) void refresh();
-      if (mine === turn.current) setLoaded({ state: 'error', message: error instanceof ApiError && error.status === 404 ? NO_PROFILE : userMessage(error) });
+      const message = error instanceof ApiError && error.status === 404 ? NO_PROFILE : userMessage(error);
+      // What is on screen, a half-filled form included, stays when a later read fails.
+      if (mine === turn.current) setLoaded((prev) => (prev.state === 'ready' ? { ...prev, stale: message } : { state: 'error', message }));
     }
   }, [read, refresh]);
 

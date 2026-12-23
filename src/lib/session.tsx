@@ -5,7 +5,7 @@
  * (signed in) or 401 (signed out, or an account that still owes MFA setup).
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ApiError, fetchAccount, post, type Account } from './api';
+import { ApiError, fetchAccount, post, startSignIn, type Account } from './api';
 
 export type SessionStatus = 'loading' | 'signedOut' | 'signedIn' | 'unavailable';
 
@@ -38,6 +38,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const inFlight = useRef<AbortController | null>(null);
   const newest = useRef<Promise<SessionStatus> | null>(null);
 
+  // Who the server last said is signed in here (undefined: not known). A change starts a new sign-in number.
+  const who = useRef<string | null | undefined>(undefined);
+  const became = useCallback((id: string | null) => {
+    if (who.current !== undefined && who.current !== id) startSignIn();
+    who.current = id;
+  }, []);
+
   // A replaced request is aborted, not just ignored: a late answer would still set its cookies.
   const cancelCheck = useCallback(() => {
     latest.current += 1;
@@ -62,6 +69,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
       // Replaced: whoever awaits this one gets the newer check's answer.
       if (turn !== latest.current) return newest.current ?? next.status;
+      if (next.status !== 'unavailable') became(next.account?.id ?? null);
       setState((prev) => {
         // A passing network or server error changes nothing once the answer is known:
         // it neither ends a working session nor takes away a half-filled form.
@@ -73,7 +81,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     })();
     newest.current = check;
     return check;
-  }, [cancelCheck]);
+  }, [cancelCheck, became]);
 
   const signOut = useCallback(async () => {
     try {
@@ -83,13 +91,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (!(error instanceof ApiError && error.status === 401)) throw error;
     }
     cancelCheck();
+    became(null);
     setState({ status: 'signedOut', account: null, notice: SIGNED_OUT });
-  }, [cancelCheck]);
+  }, [cancelCheck, became]);
 
   const endSession = useCallback((notice: string) => {
     cancelCheck();
+    became(null);
     setState({ status: 'signedOut', account: null, notice });
-  }, [cancelCheck]);
+  }, [cancelCheck, became]);
 
   const clearNotice = useCallback(() => setState((prev) => (prev.notice ? { ...prev, notice: null } : prev)), []);
 
@@ -127,16 +137,29 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (known.current !== undefined && known.current !== identity) channel.current?.postMessage('changed');
     known.current = identity;
   }, [identity]);
-  // Only a signed-in window holds anything to drop, and a check while signed out could replace a sign-in.
+  // Only a signed-in or covered window holds anything to drop, and a check while signed out could replace a sign-in.
+  const covered = useRef(false);
   useEffect(() => {
-    if (status !== 'signedIn') return;
+    if (status === 'signedIn' || status === 'signedOut') covered.current = false;
+    if (status !== 'signedIn' && !covered.current) return;
     const check = () => void refresh();
+    // Another window says who is signed in changed: cover the page until the check answers. A check that fails
+    // leaves it covered ("Try again"), unlike a focus or tab-return check, which keeps the page.
+    const changed = () => {
+      covered.current = true;
+      startSignIn();
+      who.current = undefined;
+      // The other window already told everyone: no echo.
+      known.current = undefined;
+      setState((prev) => ({ status: 'loading', account: null, notice: prev.status === 'signedIn' ? SESSION_ENDED : prev.notice }));
+      void refresh();
+    };
     const opened = channel.current;
     window.addEventListener('focus', check);
-    opened?.addEventListener('message', check);
+    opened?.addEventListener('message', changed);
     return () => {
       window.removeEventListener('focus', check);
-      opened?.removeEventListener('message', check);
+      opened?.removeEventListener('message', changed);
     };
   }, [status, refresh]);
 

@@ -20,7 +20,8 @@ const POLL_MS = 12_000;
 const POLL_LIMIT = 50;
 
 const UNKNOWN = 'We do not know whether the payment was started. Press "Try again"; it will not charge you twice.';
-const UNDER_REVIEW = 'Our finance team is checking this payment. Do not pay again.';
+const UNDER_REVIEW = 'We received a payment that does not match the amount. Our finance team is checking it. Do not pay again.';
+const CANCEL_UNKNOWN = 'We do not know whether the payment was cancelled. Check its status before paying again.';
 const UNAVAILABLE = 'Online payment is not available right now. Your appointment is not confirmed. Try again later, or contact the clinic.';
 
 /** Allow list: only https is followed. No wallet app scheme is known until a provider is chosen (D-05). */
@@ -87,6 +88,8 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
         setUnknown(false);
         setMessage((m) => (m === UNKNOWN ? null : m));
       }
+      // A final state answers the question a lost cancel left open.
+      else setMessage((m) => (m === CANCEL_UNKNOWN ? null : m));
       // The server moved the booking: show its new state.
       if (data.appointment_status !== status) await onChanged();
     } catch (error) {
@@ -193,9 +196,11 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
         error instanceof ApiError && error.reasonCode === 'payment_already_paid' ? 'This payment was already made, so it cannot be cancelled.'
           : error instanceof ApiError && error.reasonCode === 'payment_not_cancellable' ? 'The payment provider could not cancel this payment yet. Check its status and try again.'
             : error instanceof ApiError && error.reasonCode === 'payment_under_review' ? UNDER_REVIEW
-              : inDoubt(error) ? 'We do not know whether the payment was cancelled. Check its status before paying again.'
+              : inDoubt(error) ? CANCEL_UNKNOWN
                 : userMessage(error),
       );
+      // The question goes away: keep the keyboard in this section.
+      heading.current?.focus();
       await load();
     } finally {
       setBusy(false);
@@ -219,7 +224,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   const reviewing = !!current?.under_review;
   const canStart = !reviewing && canPay && unpaid && !holdEnded(a.hold_expires_at) && (payment === 'none' || (current !== null && ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status)));
   // No payment is open and the server does not offer one: say so plainly, with no payment control.
-  const unavailable = unpaid && !canPay && !open && (payment === 'none' || current !== null) && !holdEnded(a.hold_expires_at);
+  const unavailable = !reviewing && unpaid && !canPay && !open && (payment === 'none' || current !== null) && !holdEnded(a.hold_expires_at);
   const bookAgain = (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at))) && (current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status));
 
   return (
@@ -233,7 +238,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
           <Button variant="secondary" onClick={() => { setPayment('loading'); void load(); }}>Try again</Button>
         </>
       ) : null}
-      {current ? <p role="status">{outcomeText(current, a.status)}</p> : null}
+      {current && !reviewing ? <p role="status">{outcomeText(current, a.status)}</p> : null}
       {reviewing ? <p role="status">{UNDER_REVIEW}</p> : null}
       {unavailable ? <p role="status">{UNAVAILABLE}</p> : null}
       {current && open ? (
@@ -259,7 +264,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
               <p id="cancel-payment">Cancel this payment? Do this only if you have not paid. Your booking stays as it is, and you can pay another way while the time is still reserved.</p>
               <div className="actions">
                 <Button loading={busy} onClick={() => void cancel(current.id)} autoFocus>{busy ? 'Cancelling…' : 'Yes, cancel the payment'}</Button>
-                <Button variant="secondary" disabled={busy} onClick={() => setConfirmingCancel(false)}>Keep it</Button>
+                <Button variant="secondary" disabled={busy} onClick={() => { setConfirmingCancel(false); heading.current?.focus(); }}>Keep it</Button>
               </div>
             </div>
           ) : null}

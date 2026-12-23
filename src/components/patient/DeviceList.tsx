@@ -52,6 +52,12 @@ export function DeviceList() {
           <Button variant="secondary" onClick={retry}>Try again</Button>
         </>
       ) : null}
+      {loaded.state === 'ready' && loaded.stale ? (
+        <>
+          <Notice tone="error">{loaded.stale} The list below may be out of date.</Notice>
+          <Button variant="secondary" onClick={() => void reload()}>Load the list again</Button>
+        </>
+      ) : null}
       {loaded.state === 'ready' && devices.length === 0 ? <p className="empty">No signed-in devices are listed.</p> : null}
       <ul className="directory-list">
         {devices.map((d) => {
@@ -69,7 +75,7 @@ export function DeviceList() {
                   <p id={`remove-${d.id}`}>Sign out {name}? Whoever uses it has to sign in again.</p>
                   <div className="actions">
                     <Button loading={busy} onClick={() => void remove(d.id)} autoFocus>{busy ? 'Signing out…' : 'Yes, sign it out'}</Button>
-                    <Button variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Keep it</Button>
+                    <Button variant="secondary" disabled={busy} onClick={() => { setConfirming(null); heading.current?.focus(); }}>Keep it</Button>
                   </div>
                 </div>
               ) : (

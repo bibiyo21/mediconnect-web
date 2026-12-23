@@ -32,11 +32,11 @@ const toValues = (p: Profile): Values => ({
 const hasAddress = (v: Values) => ADDRESS.some((key) => v[key].trim());
 const hasContact = (v: Values) => Boolean(v.emergency_name.trim() || v.emergency_phone.trim());
 
-function check(v: Values): Errors {
+function check(v: Values, before: Values): Errors {
   const errors: Record<string, string | undefined> = {
     first_name: v.first_name.trim() ? undefined : 'Enter your first name.',
     last_name: v.last_name.trim() ? undefined : 'Enter your last name.',
-    date_of_birth: v.date_of_birth ? birthDateError(v.date_of_birth) : undefined,
+    date_of_birth: v.date_of_birth ? birthDateError(v.date_of_birth) : before.date_of_birth ? 'Enter your date of birth.' : undefined,
     emergency_name: hasContact(v) && !v.emergency_name.trim() ? 'Enter their name, or clear the mobile number.' : undefined,
     emergency_phone: hasContact(v) ? mobileError(v.emergency_phone) : undefined,
     line1: hasAddress(v) && !v.line1.trim() ? 'Enter the house number and street, or clear the whole address.' : undefined,
@@ -44,6 +44,12 @@ function check(v: Values): Errors {
     postal_code: v.postal_code.trim() && !/^\d{4}$/.test(v.postal_code.trim()) ? 'Enter a 4-digit postal code.' : undefined,
   };
   return Object.fromEntries(Object.entries(errors).filter((e): e is [string, string] => Boolean(e[1])));
+}
+
+/** Only what this form changed, so a change made meanwhile elsewhere (the phone) is not overwritten. */
+function changes(v: Values, before: Values): Body {
+  const was: Record<string, unknown> = toBody(before, before);
+  return Object.fromEntries(Object.entries(toBody(v, before)).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(was[key]))) as Body;
 }
 
 function toBody(v: Values, before: Values): Body {
@@ -97,13 +103,13 @@ function Fields({ profile, fail }: { profile: Profile; fail: (error: unknown) =>
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const found = check(values);
+    const found = check(values, before);
     setErrors(found);
     setMessage(null);
     if (Object.keys(found).length) return;
     setBusy(true);
     try {
-      const saved = toValues((await patch('/patients/me', toBody(values, before))) as Profile);
+      const saved = toValues((await patch('/patients/me', changes(values, before))) as Profile);
       setBefore(saved);
       setValues(saved);
       setMessage({ tone: 'success', text: 'Your details were saved.' });

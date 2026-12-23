@@ -240,17 +240,31 @@ test('payment return: signed out, nothing from the address is believed, and sign
   await expect(page.getByRole('link', { name: 'Sign in', exact: true }).last()).toHaveAttribute('href', '/sign-in?next=%2Fpayments%2Freturn');
 });
 
-test('payment return: shows the server’s state, then the empty state', async ({ page }) => {
+const latest = /\/api\/v1\/payments\/latest$/;
+const theVisit = /\/api\/v1\/appointments\/[^/]+$/;
+
+test('payment return: shows the server’s latest payment, then says none was found', async ({ page }) => {
   await mockApi(page);
-  let visits = [visit];
-  await page.route(/\/api\/v1\/appointments(\/|\?|$)/, (route) => route.fulfill(json(route.request().url().includes('/payment') ? payment : visits)));
+  let found = true;
+  await page.route(latest, (route) => route.fulfill(found ? json({ ...payment, payable_id: visit.id }) : { status: 404, headers, json: { success: false, message: 'No payment has been started.', code: 'NOT_FOUND' } }));
+  await page.route(theVisit, (route) => route.fulfill(json(visit)));
   await page.goto('/payments/return?status=paid');
   await expect(page.getByText('Your GCash payment of ₱650.00 is not confirmed yet. If you have paid, do not pay again.')).toBeVisible({ timeout: 15_000 });
   await checkPage(page, 'Your payment');
-  visits = [];
+  found = false;
   await page.getByRole('button', { name: 'Check again' }).press('Enter');
-  await expect(page.getByText(/We found no payment for your upcoming visits\. If you paid from another account/)).toBeVisible();
-  await expect(page.getByText(/Older payments are not shown here/)).toBeVisible();
+  await expect(page.getByText(/We found no payment\. If you paid from another account/)).toBeVisible();
+  await expect(page.getByText(/Only your latest payment is shown here/)).toBeVisible();
+  await checkPage(page, 'Your payment');
+});
+
+test('payment return: money for a cancelled payment is being returned and the visit is not confirmed', async ({ page }) => {
+  await mockApi(page);
+  const refund = { status: 'PROCESSING', reason_code: 'PAYMENT_CANCELLED_BY_PAYER', amount: payment.amount };
+  await page.route(latest, (route) => route.fulfill(json({ ...payment, status: 'PAID', payable_id: visit.id, refund })));
+  await page.route(theVisit, (route) => route.fulfill(json(visit)));
+  await page.goto('/payments/return');
+  await expect(page.getByText(/This payment had been cancelled\. It is being returned in full\. Your visit is not confirmed\./)).toBeVisible({ timeout: 15_000 });
   await checkPage(page, 'Your payment');
 });
 

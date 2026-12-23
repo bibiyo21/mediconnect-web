@@ -165,25 +165,52 @@ const visit = (id: string, extra: object = {}) => ({ id, status: 'PENDING_PAYMEN
 const payment = (extra: object = {}) => ({ id: 'pay1', method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT', under_review: false, refund: null, next_action: null, ...extra });
 
 describe('the payment return page', () => {
+  const latest = 'GET /payments/latest';
+  const detail = 'GET /appointments/a1';
+  const found = (extra: object = {}) => ok(payment({ payable_id: 'a1', ...extra }));
+  beforeEach(() => { routes[detail] = [ok(visit('a1'))]; });
+
   it('shows only what the server says, whatever the address says', async () => {
     window.history.pushState({}, '', '/payments/return?status=paid&payment_id=evil');
-    routes['GET /appointments'] = [ok([visit('a1'), visit('a2', { payer_type: 'HMO' })])];
-    routes['GET /appointments/a1/payment'] = [ok(payment())];
+    routes[latest] = [found()];
     await show(<PaymentReturn />);
     expect(screen.getByText('Your GCash payment of ₱650.00 is not confirmed yet. If you have paid, do not pay again.')).toBeTruthy();
+    expect(screen.getByText(/Dr. Test/)).toBeTruthy();
     expect(screen.queryByText(/We received/)).toBeNull();
     expect(calls.every((c) => !c.url.includes('evil'))).toBe(true);
-    expect(sent('GET /appointments/a2/payment')).toHaveLength(0);
+    expect(calls.map((c) => c.route)).toEqual([latest, detail]);
   });
 
-  it('says nothing was found, and does not say that when a read failed', async () => {
-    routes['GET /appointments'] = [ok([visit('a1')])];
+  it('404 says that no payment was found; a failed read does not', async () => {
     await show(<PaymentReturn />);
-    expect(screen.getByText(/We found no payment for your upcoming visits/)).toBeTruthy();
-    routes['GET /appointments/a1/payment'] = ['network'];
+    expect(screen.getByText(/We found no payment\. If you paid from another account/)).toBeTruthy();
+    routes[latest] = ['network'];
     await press('Check again');
     expect(screen.getByRole('alert').textContent).toContain('Do not pay again');
-    expect(screen.queryByText(/We found no payment for your upcoming visits/)).toBeNull();
+    cleanup();
+    await show(<PaymentReturn />);
+    expect(screen.getByRole('alert').textContent).toContain('Do not pay again');
+    expect(screen.queryByText(/We found no payment/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('keeps the payment when the visit cannot be read', async () => {
+    routes[latest] = [found({ status: 'PAID', appointment_status: 'CONFIRMED' })];
+    routes[detail] = [refuse(500)];
+    await show(<PaymentReturn />);
+    expect(screen.getByText(/We received your GCash payment of ₱650.00. Your appointment is confirmed./)).toBeTruthy();
+    expect(screen.getByText('We could not load the visit details just now.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open this visit' }).getAttribute('href')).toBe('/account/appointments/a1');
+  });
+
+  it('a cancelled payment whose money came late is being returned, and the visit is not confirmed', async () => {
+    const refund = { status: 'PROCESSING', reason_code: 'PAYMENT_CANCELLED_BY_PAYER', amount: { amount: 65000, currency: 'PHP' } };
+    routes[latest] = [found({ status: 'PAID', refund }), found({ status: 'REFUNDED', refund: { ...refund, status: 'SUCCEEDED' } })];
+    await show(<PaymentReturn />);
+    expect(screen.getByText(/This payment had been cancelled\. It is being returned in full\. Your visit is not confirmed\./)).toBeTruthy();
+    expect(screen.queryByText(/Contact the clinic/)).toBeNull();
+    await press('Check again');
+    expect(screen.getByText(/It was returned in full: ₱650.00 was refunded\. Your visit is not confirmed\./)).toBeTruthy();
   });
 
   it('works signed out: asks to sign in, reads nothing, and comes back here', async () => {
@@ -194,29 +221,9 @@ describe('the payment return page', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('names what it did not check, and looks a day back (m-2)', async () => {
-    routes['GET /appointments'] = [ok(['a1', 'a2', 'a3', 'a4', 'a5', 'a6'].map((id) => visit(id, id === 'a6' ? { status: 'PENDING_PAYMENT' } : { status: 'CONFIRMED' })))];
-    routes['GET /appointments/a6/payment'] = [ok(payment())];
-    await show(<PaymentReturn />);
-    // The one waiting for payment is checked first, and only five are read.
-    expect(calls.filter((c) => c.route.endsWith('/payment')).map((c) => c.route)[0]).toBe('GET /appointments/a6/payment');
-    expect(calls.filter((c) => c.route.endsWith('/payment'))).toHaveLength(5);
-    expect(screen.getByText(/We checked 5 of your visits only\. Older payments are not shown here/)).toBeTruthy();
-    const from = new Date(new URL(sent('GET /appointments')[0].url).searchParams.get('from')!).getTime();
-    expect(Date.now() - from).toBeGreaterThan(23 * 3_600_000);
-  });
-
-  it('says where the money may be when nothing is found, also for another payer (m-3)', async () => {
-    routes['GET /appointments'] = [ok([visit('a1')])];
-    routes['GET /appointments/a1/payment'] = [refuse(403)];
-    await show(<PaymentReturn />);
-    expect(screen.getByText(/If you paid from another account, sign in with that account/)).toBeTruthy();
-  });
-
   it('warns about a waiting payment, shows a review as such, re-reads on return and cleans the address (m-6, n-5, n-6)', async () => {
     window.history.pushState({}, '', '/payments/return?status=paid');
-    routes['GET /appointments'] = [ok([visit('a1')])];
-    routes['GET /appointments/a1/payment'] = [ok(payment()), ok(payment({ under_review: true }))];
+    routes[latest] = [found(), found({ under_review: true })];
     await show(<PaymentReturn />);
     expect(window.location.search).toBe('');
     expect(screen.getByText(/If you have paid, do not pay again\./)).toBeTruthy();
@@ -228,7 +235,7 @@ describe('the payment return page', () => {
   });
 
   it('checks the session on 401, and says when the check failed', async () => {
-    routes['GET /appointments'] = [refuse(401)];
+    routes[latest] = [refuse(401)];
     await show(<PaymentReturn />);
     expect(session.refresh).toHaveBeenCalled();
     cleanup();
@@ -238,8 +245,7 @@ describe('the payment return page', () => {
   });
 
   it('builds the page again for another account, showing nothing of the one before', async () => {
-    routes['GET /appointments'] = [ok([visit('a1')]), ok([])];
-    routes['GET /appointments/a1/payment'] = [ok(payment())];
+    routes[latest] = [found(), refuse(404)];
     let again!: (node: React.ReactNode) => void;
     await act(async () => { again = render(<PaymentReturn />).rerender; });
     expect(screen.getByRole('heading', { level: 2 })).toBeTruthy();

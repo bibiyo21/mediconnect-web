@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChangePassword, PASSWORD_UNKNOWN } from '@/components/patient/ChangePassword';
 import { DeleteAccount } from '@/components/patient/DeleteAccount';
 import { PaymentPanel } from '@/components/patient/PaymentPanel';
-import { PaymentReturn } from '@/components/patient/PaymentReturn';
 import { notConfirmed } from '@/lib/api';
 import { afterSignIn } from '@/lib/next';
 import { useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
@@ -116,12 +115,6 @@ describe('payment screens', () => {
     await show(<PaymentPanel appointment={visit as unknown as AppointmentDetail} onChanged={async () => {}} />);
     expect(limit).toHaveBeenCalledWith(10_000);
     limit.mockRestore();
-  });
-
-  it('says visits were left out when there is a next page (m-7)', async () => {
-    routes['GET /appointments'] = ok([visit], { next_cursor: 'more' });
-    await show(<PaymentReturn />);
-    expect(screen.getByText(/We checked 5 of your visits only/)).toBeTruthy();
   });
 
   it('keeps the retry key when nothing was sent (m-7)', () => {

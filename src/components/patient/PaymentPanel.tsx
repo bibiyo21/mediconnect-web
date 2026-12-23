@@ -43,12 +43,25 @@ function refundText({ status, amount }: NonNullable<Payment['refund']>): string 
   return `A refund of ${money} is recorded but not completed yet.`;
 }
 
+/** A visit in one of these was confirmed by some other means, so "not confirmed" would be false. */
+const CONFIRMED_VISIT: AppointmentDetail['status'][] = ['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'COMPLETED'];
+
+/** Money that arrived for a payment that had been cancelled: it goes back in full and confirms nothing (D-10c). */
+function returnedText({ status, amount }: NonNullable<Payment['refund']>, visit: AppointmentDetail['status']): string {
+  const money = formatFee(amount);
+  const back = status === 'SUCCEEDED' ? `It was returned in full: ${money} was refunded.`
+    : status === 'FAILED' || status === 'REJECTED' ? `Returning ${money} did not go through. Contact the clinic.`
+      : 'It is being returned in full.';
+  return `This payment had been cancelled. ${back}${CONFIRMED_VISIT.includes(visit) ? '' : ' Your visit is not confirmed.'}`;
+}
+
 export function outcomeText(p: Payment, status: AppointmentDetail['status']): string {
   if (OPEN.includes(p.status)) return `Your ${METHODS[p.method]} payment of ${formatFee(p.amount)} is not confirmed yet.`;
   if (p.status === 'FAILED') return 'The payment did not go through. Your appointment is not confirmed.';
   if (p.status === 'EXPIRED') return 'The payment expired before it was completed.';
   if (p.status === 'CANCELLED') return 'The payment was cancelled.';
   const received = `We received your ${METHODS[p.method]} payment of ${formatFee(p.amount)}.`;
+  if (p.refund?.reason_code === 'PAYMENT_CANCELLED_BY_PAYER') return `${received} ${returnedText(p.refund, status)}`;
   if (p.refund) return `${received} ${refundText(p.refund)}`;
   if (status === 'CONFIRMED') return `${received} Your appointment is confirmed.`;
   if (status === 'CANCELLED') return `${received} The appointment is cancelled. Contact the clinic about a refund.`;

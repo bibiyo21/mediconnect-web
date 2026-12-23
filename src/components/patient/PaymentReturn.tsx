@@ -3,25 +3,20 @@
 /**
  * The page the payment provider sends the payer back to (docs/payment-integration.md §3). Coming back
  * proves nothing and the address carries no result, so nothing in it is read: a signed-in patient sees
- * what the server says about the payments of their upcoming visits.
+ * what the server says about their latest payment, found by the server even when this browser lost track of it.
  */
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState } from '@/components/ui';
-import { ApiError, get, getPage } from '@/lib/api';
-import { formatWhen, STATUS_LABELS, type Appointment, type Payment } from '@/lib/appointments';
+import { ApiError, get } from '@/lib/api';
+import { formatWhen, STATUS_LABELS, type AppointmentDetail, type Payment } from '@/lib/appointments';
 import { signInHref } from '@/lib/next';
 import { useSession } from '@/lib/session';
 import { outcomeText, UNDER_REVIEW } from './PaymentPanel';
 import { useAccountData } from './useAccountData';
 
 const TITLE = 'Your payment';
-/** Each visit is one more request; the one being paid is waiting or has just been confirmed, so those come first. */
-const CHECKED = 5;
-const ORDER: Appointment['status'][] = ['PENDING_PAYMENT', 'CONFIRMED', 'EXPIRED', 'CANCELLED'];
-
-type Row = { appointment: Appointment; payment: Payment };
 
 export function PaymentReturn() {
   const { status, account, refresh } = useSession();
@@ -41,30 +36,27 @@ export function PaymentReturn() {
   return <Payments key={account?.id} />;
 }
 
-/** A visit that began while the person was paying must still be found. */
-const LOOK_BACK_MS = 24 * 60 * 60 * 1000;
+/** `payment` null: the server has none (404). `appointment` null: the visit could not be read; the payment still shows. */
+type Latest = { payment: Payment | null; appointment: AppointmentDetail | null; forbidden?: boolean };
 
-async function readPayments(signal: AbortSignal): Promise<{ rows: Row[]; unread: number; leftOut: boolean }> {
-  const page = await getPage('/appointments', { query: { from: new Date(Date.now() - LOOK_BACK_MS).toISOString() }, signal });
-  const due = (page.data as Appointment[])
-    .filter((a) => a.payer_type === 'SELF_PAY' && a.fee.amount > 0 && ORDER.includes(a.status))
-    .sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status));
-  let unread = 0;
-  const rows = await Promise.all(due.slice(0, CHECKED).map(async (appointment): Promise<Row | null> => {
-    try {
-      return { appointment, payment: (await get('/appointments/{id}/payment', { params: { id: appointment.id }, signal })) as Payment };
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) throw error;
-      // 404: nothing was ever paid for this visit. 403: not the payer. Anything else is a failed read.
-      if (!(error instanceof ApiError && (error.status === 404 || error.status === 403))) unread += 1;
-      return null;
-    }
-  }));
-  return { rows: rows.filter((r): r is Row => r !== null), unread, leftOut: due.length > CHECKED || page.nextCursor !== null };
+async function readLatest(signal: AbortSignal): Promise<Latest> {
+  let payment: Payment;
+  try {
+    payment = (await get('/payments/latest', { signal })) as Payment;
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 403)) return { payment: null, appointment: null, forbidden: error.status === 403 };
+    throw error;
+  }
+  try {
+    return { payment, appointment: (await get('/appointments/{id}', { params: { id: payment.payable_id }, signal })) as AppointmentDetail };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) throw error;
+    return { payment, appointment: null };
+  }
 }
 
 function Payments() {
-  const { loaded, reload, retry } = useAccountData(readPayments);
+  const { loaded, reload, retry } = useAccountData(readLatest);
   const [checking, setChecking] = useState(false);
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
 
@@ -91,8 +83,8 @@ function Payments() {
   return (
     <div className="wrap">
       <h1>{TITLE}</h1>
-      <p className="muted">This is what MediConnect has received for your recent and upcoming visits. A payment can take a few minutes to arrive.</p>
-      {loaded.state === 'loading' ? <p role="status" className="muted">Checking your payments…</p> : null}
+      <p className="muted">This is what MediConnect has received for your latest payment. A payment can take a few minutes to arrive.</p>
+      {loaded.state === 'loading' ? <p role="status" className="muted">Checking your payment…</p> : null}
       {loaded.state === 'error' ? (
         <>
           <Notice tone="error">{loaded.message} Do not pay again until you can see your payment.</Notice>
@@ -101,20 +93,11 @@ function Payments() {
       ) : null}
       {loaded.state === 'ready' ? (
         <>
-          {loaded.stale || loaded.data.unread ? <Notice tone="error">We could not check every payment just now. Do not pay again until you can see yours.</Notice> : null}
-          {loaded.data.rows.length === 0 && !loaded.data.unread ? <p className="empty">We found no payment for your upcoming visits. If you paid from another account, sign in with that account. Do not pay again before you have checked.</p> : null}
-          <p>{loaded.data.leftOut ? `We checked ${CHECKED} of your visits only. ` : ''}Older payments are not shown here. If yours is not here, open My appointments. Do not pay again before you have checked.</p>
-          <ul className="directory-list">
-            {loaded.data.rows.map(({ appointment: a, payment }) => (
-              <li key={a.id} className="directory-card">
-                <h2>{formatWhen(a.starts_at, a.timezone)}</h2>
-                <p>{a.doctor.display_name} · {a.service.name}</p>
-                <p role="status">{payment.under_review ? UNDER_REVIEW : outcomeText(payment, payment.appointment_status)}{!payment.under_review && payment.status === 'PENDING' ? ' If you have paid, do not pay again.' : ''}</p>
-                <p className="muted">Visit: {STATUS_LABELS[payment.appointment_status]}</p>
-                <Link href={`/account/appointments/${a.id}`}>Open this visit<span className="sr-only">: {formatWhen(a.starts_at, a.timezone)}</span></Link>
-              </li>
-            ))}
-          </ul>
+          {loaded.stale ? <Notice tone="error">We could not check your payment just now. Do not pay again until you can see it.</Notice> : null}
+          {loaded.data.payment ? <Found payment={loaded.data.payment} appointment={loaded.data.appointment} /> : (
+            <p className="empty">{loaded.data.forbidden ? 'This account cannot see payments.' : 'We found no payment.'} If you paid from another account, sign in with that account. Do not pay again before you have checked.</p>
+          )}
+          <p>Only your latest payment is shown here. For an earlier one, open My appointments.</p>
           <div className="actions">
             <Button variant="secondary" loading={checking} onClick={() => void again()}>{checking ? 'Checking…' : 'Check again'}</Button>
             <Link href="/account/appointments">My appointments</Link>
@@ -122,6 +105,19 @@ function Payments() {
           {checkedAt ? <p role="status" className="muted">Last checked at {checkedAt}.</p> : null}
         </>
       ) : null}
+    </div>
+  );
+}
+
+function Found({ payment, appointment: a }: { payment: Payment; appointment: AppointmentDetail | null }) {
+  const when = a ? formatWhen(a.starts_at, a.timezone) : null;
+  return (
+    <div className="directory-card">
+      <h2>{when ?? 'Your latest payment'}</h2>
+      {a ? <p>{a.doctor.display_name} · {a.service.name}</p> : <p className="muted">We could not load the visit details just now.</p>}
+      <p role="status">{payment.under_review ? UNDER_REVIEW : outcomeText(payment, payment.appointment_status)}{!payment.under_review && payment.status === 'PENDING' ? ' If you have paid, do not pay again.' : ''}</p>
+      <p className="muted">Visit: {STATUS_LABELS[payment.appointment_status]}</p>
+      <Link href={`/account/appointments/${payment.payable_id}`}>Open this visit{when ? <span className="sr-only">: {when}</span> : null}</Link>
     </div>
   );
 }

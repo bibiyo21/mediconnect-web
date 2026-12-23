@@ -33,7 +33,7 @@ describe('notificationHref', () => {
 });
 
 describe('NotificationList', () => {
-  it('lists, pages without repeats, reports the unread count and offers no mark all', async () => {
+  it('lists, pages without repeats, and reports the unread count', async () => {
     api.getPage.mockResolvedValueOnce(page([note('a')], 'next')).mockResolvedValueOnce(page([note('a'), note('b', { read_at: '2026-12-22T02:00:00Z', data: {} })]));
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
@@ -43,7 +43,6 @@ describe('NotificationList', () => {
     expect(screen.getAllByText('Title a')).toHaveLength(1);
     expect(set).toHaveBeenCalledWith(2);
     expect(screen.getAllByRole('link')).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: /mark all/i })).toBeNull();
   });
 
   it('marks one read and keeps focus on it', async () => {
@@ -166,5 +165,17 @@ describe('NotificationList', () => {
     show();
     await screen.findByText('Title a');
     expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('marks everything up to the newest seen notice, and fetches what is newer', async () => {
+    api.getPage.mockResolvedValueOnce(page([note('b'), note('a')])).mockResolvedValue(page([note('new'), note('b', { read_at: 'x' }), note('a', { read_at: 'x' })], null, 1));
+    api.postNotification.mockResolvedValue({ data: { unread_count: 1 }, unreadCount: null });
+    show();
+    await screen.findByText('Title a');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' })); });
+    expect(api.postNotification).toHaveBeenCalledWith('/notifications/read-all', { up_to_id: 'b' });
+    expect(set).toHaveBeenCalledWith(1);
+    expect(screen.getByText('Title new')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /^Mark as read/ })).toHaveLength(1);
   });
 });

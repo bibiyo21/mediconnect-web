@@ -21,6 +21,10 @@ async function mockApi(page: Page, options: { items?: object[]; fail?: boolean }
     if (path === '/auth/logout') { state.who = null; return ok(null); }
     if (!state.who) return no(401, 'Unauthenticated.');
     if (path === '/auth/me') return ok(state.who === 'A' ? account('u-a', 'Juan') : account('u-b', 'Maria'));
+    if (path === '/notifications/read-all') {
+      state.read.push(route.request().postDataJSON().up_to_id);
+      return ok({ unread_count: 0 });
+    }
     if (path.endsWith('/read')) {
       const id = path.split('/')[2];
       state.read.push(id);
@@ -50,7 +54,7 @@ test('list, open link, mark one read by keyboard, and show more', async ({ page 
   await expect(page.getByRole('link', { name: 'Notifications (1 unread)' })).toBeVisible();
   await expect(page.getByRole('link', { name: /^View appointment/ })).toHaveCount(1);
   await expect(page.getByRole('link', { name: /^View appointment/ })).toHaveAttribute('href', '/account/appointments/01a1ef01-0000-7000-8000-00000000a001');
-  await expect(page.getByRole('button', { name: /mark all/i })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Mark all as read' })).toBeVisible();
   await checkPage(page);
 
   await page.getByRole('button', { name: /^Mark as read/ }).focus();
@@ -110,4 +114,15 @@ test('a second window signing in as someone else clears the first', async ({ pag
   await other.goto('/terms');
   await other.evaluate(() => new BroadcastChannel('mediconnect-session').postMessage('changed'));
   await expect(page.getByText('Appointment confirmed 1')).toHaveCount(0);
+});
+
+test('mark all read up to the newest notice on screen', async ({ page }) => {
+  const api = await mockApi(page);
+  await page.goto('/account/notifications');
+  await page.getByRole('button', { name: 'Mark all as read' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('No unread notifications.')).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Mark/ })).toHaveCount(0);
+  expect(api.read).toEqual([note(1).id]);
+  await checkPage(page);
 });

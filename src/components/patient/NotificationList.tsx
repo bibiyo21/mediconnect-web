@@ -15,13 +15,15 @@ const EMPTY: State = { items: [], next: null, loading: true, error: null, loaded
 
 type Request = { cursor?: string; /** Page 1 again, keeping the older pages already open. */ top?: boolean };
 
-/** GET /notifications: your own only, newest first. There is no "mark all as read" here yet. */
+/** GET /notifications: your own only, newest first. */
 export function NotificationList() {
   const { account, refresh } = useSession();
   const { count, set: setCount } = useUnread();
   const [state, setState] = useState<State>(EMPTY);
   const [marking, setMarking] = useState<ReadonlySet<string>>(new Set());
   const [markError, setMarkError] = useState<string | null>(null);
+  const [markingAll, setMarkingAll] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   const turn = useRef(0);
   const pages = useRef(0);
   const loading = useRef(false);
@@ -118,10 +120,37 @@ export function NotificationList() {
     }
   };
 
+  // Up to the newest notice on screen: one that arrived since stays unread.
+  const markAllRead = async () => {
+    const newest = shown.current[0]?.id;
+    if (!newest) return;
+    setMarkingAll(true);
+    setMarkError(null);
+    try {
+      const { data } = await postNotification('/notifications/read-all', { up_to_id: newest });
+      const unread = (data as { unread_count: number }).unread_count;
+      const at = new Date().toISOString();
+      change((items) => items.map((n) => ({ ...n, read_at: n.read_at ?? at })));
+      lowest.current = unread;
+      setCount(unread);
+      // Something newer is unread: fetch it, so it can be seen.
+      if (loading.current) void load(last.current);
+      else if (unread > 0) void load({ top: pages.current > 1 });
+      heading.current?.focus();
+    } catch (error) {
+      failedMark(error);
+      // 422: that notice is gone, so the list on screen is out of date.
+      if (error instanceof ApiError && error.status === 422) void load();
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
   return (
     <>
-      <h1>Notifications</h1>
+      <h1 ref={heading} tabIndex={-1}>Notifications</h1>
       {count !== null && state.loaded ? <p role="status" className="muted">{count === 0 ? 'No unread notifications.' : `${count} unread.`}</p> : null}
+      {count && state.items.length ? <div className="actions"><Button variant="secondary" loading={markingAll} onClick={() => void markAllRead()}>Mark all as read</Button></div> : null}
       {state.loading && !state.loaded ? <p role="status" className="muted">Loading notifications…</p> : null}
       {state.error ? (
         <>

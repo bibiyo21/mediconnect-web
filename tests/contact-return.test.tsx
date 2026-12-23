@@ -141,7 +141,7 @@ describe('rules of the contact form (review-6w8 m-6)', () => {
     expect(session.refresh).toHaveBeenCalled();
   });
 
-  it('forgets the proof after a new code and after the server refuses it, and clears the password at the end', async () => {
+  it('forgets the proof after a new code and after the server refuses it', async () => {
     vi.useFakeTimers();
     try {
       routes['PUT /auth/contact'] = [refuse(429), refuse(422, { verification_token: ['The verification is invalid or has expired.'] }), ok({ id: 'u1' })];
@@ -235,5 +235,17 @@ describe('the payment return page', () => {
     session.status = 'unavailable';
     await show(<PaymentReturn />);
     expect(screen.getByRole('alert').textContent).toContain('Do not pay again');
+  });
+
+  it('builds the page again for another account, showing nothing of the one before', async () => {
+    routes['GET /appointments'] = [ok([visit('a1')]), ok([])];
+    routes['GET /appointments/a1/payment'] = [ok(payment())];
+    let again!: (node: React.ReactNode) => void;
+    await act(async () => { again = render(<PaymentReturn />).rerender; });
+    expect(screen.getByRole('heading', { level: 2 })).toBeTruthy();
+    session.account = { ...session.account, id: 'u2' };
+    await act(async () => { again(<PaymentReturn />); });
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+    expect(screen.getByText(/We found no payment/)).toBeTruthy();
   });
 });

@@ -20,6 +20,7 @@ const POLL_MS = 12_000;
 const POLL_LIMIT = 50;
 
 const UNKNOWN = 'We do not know whether the payment was started. Press "Try again"; it will not charge you twice.';
+const UNDER_REVIEW = 'Our finance team is checking this payment. Do not pay again.';
 const UNAVAILABLE = 'Online payment is not available right now. Your appointment is not confirmed. Try again later, or contact the clinic.';
 
 /** Allow list: only https is followed. No wallet app scheme is known until a provider is chosen (D-05). */
@@ -64,6 +65,8 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   const [unknown, setUnknown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stopped, setStopped] = useState(false);
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const cancelKey = useIdempotencyKey();
   const key = useIdempotencyKey();
   const heading = useRef<HTMLHeadingElement>(null);
   const turn = useRef(0);
@@ -170,6 +173,36 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
     }
   };
 
+  // The server answers CANCELLED only when the provider confirms the payment can no longer be paid.
+  const cancel = async (paymentId: string) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const data = (await post('/payments/{id}/cancel', undefined, { params: { id: paymentId }, idempotencyKey: cancelKey.keyFor(paymentId) })) as Payment;
+      cancelKey.settle();
+      key.settle();
+      turn.current++; // an older poll must not overwrite this answer
+      setPayment(data);
+      setUnknown(false);
+      heading.current?.focus();
+      await onChanged();
+    } catch (error) {
+      cancelKey.settle(error);
+      if (error instanceof ApiError && error.status === 401) void refresh();
+      setMessage(
+        error instanceof ApiError && error.reasonCode === 'payment_already_paid' ? 'This payment was already made, so it cannot be cancelled.'
+          : error instanceof ApiError && error.reasonCode === 'payment_not_cancellable' ? 'The payment provider could not cancel this payment yet. Check its status and try again.'
+            : error instanceof ApiError && error.reasonCode === 'payment_under_review' ? UNDER_REVIEW
+              : inDoubt(error) ? 'We do not know whether the payment was cancelled. Check its status before paying again.'
+                : userMessage(error),
+      );
+      await load();
+    } finally {
+      setBusy(false);
+      setConfirmingCancel(false);
+    }
+  };
+
   const unpaid = a.status === 'PENDING_PAYMENT';
   // Nothing to say: no payment was ever started and none can be started now.
   if (payment === 'hidden' || (payment === 'none' && !unpaid && a.status !== 'EXPIRED')) return null;
@@ -183,7 +216,8 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   const link = current && unpaid && canPay ? safeLink(current.next_action) : null;
   // The server gave a link we will not follow: asking again returns the same one.
   const refused = canPay && !link && unpaid && !!current?.next_action?.url && current.next_action.type !== 'NONE';
-  const canStart = canPay && unpaid && !holdEnded(a.hold_expires_at) && (payment === 'none' || (current !== null && ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status)));
+  const reviewing = !!current?.under_review;
+  const canStart = !reviewing && canPay && unpaid && !holdEnded(a.hold_expires_at) && (payment === 'none' || (current !== null && ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status)));
   // No payment is open and the server does not offer one: say so plainly, with no payment control.
   const unavailable = unpaid && !canPay && !open && (payment === 'none' || current !== null) && !holdEnded(a.hold_expires_at);
   const bookAgain = (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at))) && (current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status));
@@ -200,6 +234,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
         </>
       ) : null}
       {current ? <p role="status">{outcomeText(current, a.status)}</p> : null}
+      {reviewing ? <p role="status">{UNDER_REVIEW}</p> : null}
       {unavailable ? <p role="status">{UNAVAILABLE}</p> : null}
       {current && open ? (
         <>
@@ -217,7 +252,17 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
           <div className="actions">
             <Button variant="secondary" onClick={() => void load()}>Check payment status</Button>
             {!link && !refused && unpaid && canPay ? <Button variant="secondary" loading={busy} onClick={() => void start(current.method)}>Get the payment link again</Button> : null}
+            {!confirmingCancel && !reviewing ? <Button variant="secondary" disabled={busy} onClick={() => { setConfirmingCancel(true); setMessage(null); }}>Cancel this payment</Button> : null}
           </div>
+          {confirmingCancel ? (
+            <div role="group" aria-labelledby="cancel-payment">
+              <p id="cancel-payment">Cancel this payment? Do this only if you have not paid. Your booking stays as it is, and you can pay another way while the time is still reserved.</p>
+              <div className="actions">
+                <Button loading={busy} onClick={() => void cancel(current.id)} autoFocus>{busy ? 'Cancelling…' : 'Yes, cancel the payment'}</Button>
+                <Button variant="secondary" disabled={busy} onClick={() => setConfirmingCancel(false)}>Keep it</Button>
+              </div>
+            </div>
+          ) : null}
         </>
       ) : null}
       {canStart ? (

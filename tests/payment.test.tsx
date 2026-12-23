@@ -261,3 +261,40 @@ describe('paying for an appointment', () => {
     expect(posts()).toHaveLength(0);
   });
 });
+
+describe('cancelling an open payment', () => {
+  const CANCEL = 'POST /payments/pay1/cancel';
+  const press = async (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+
+  it('asks first, sends a key, and lets the patient start again only on the server’s answer', async () => {
+    routes[PAYMENT] = [ok(payment)];
+    routes[CANCEL] = [ok({ ...payment, status: 'CANCELLED', next_action: null })];
+    view();
+    await screen.findByRole('button', { name: 'Cancel this payment' });
+    await press('Cancel this payment');
+    expect(calls.filter((c) => c.route === CANCEL)).toHaveLength(0);
+    await press('Yes, cancel the payment');
+    expect(await screen.findByText('The payment was cancelled.')).toBeTruthy();
+    expect(calls.find((c) => c.route === CANCEL)!.key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(screen.getByLabelText('Payment method')).toBeTruthy();
+  });
+
+  it('says it was already paid, and reads the payment again', async () => {
+    routes[PAYMENT] = [ok(payment), ok(paid)];
+    routes[CANCEL] = [refuse(409, 'INVALID_STATE_TRANSITION', 'payment_already_paid')];
+    view();
+    await screen.findByRole('button', { name: 'Cancel this payment' });
+    await press('Cancel this payment');
+    await press('Yes, cancel the payment');
+    expect(await screen.findByText('This payment was already made, so it cannot be cancelled.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel this payment' })).toBeNull();
+  });
+
+  it('offers neither paying nor cancelling while finance checks a wrong amount', async () => {
+    routes[PAYMENT] = [ok({ ...payment, status: 'FAILED', under_review: true, next_action: null })];
+    view();
+    expect(await screen.findByText('Our finance team is checking this payment. Do not pay again.')).toBeTruthy();
+    expect(screen.queryByLabelText('Payment method')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel this payment' })).toBeNull();
+  });
+});

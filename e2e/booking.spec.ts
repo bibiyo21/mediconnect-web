@@ -61,6 +61,9 @@ async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number
         const refusal = state.book.shift();
         return refusal ? fail(...refusal) : ok(appointment, 201);
       }
+      case 'POST /payments/pay1/cancel':
+        state.payment = null;
+        return ok({ ...paymentOf('PENDING'), status: 'CANCELLED', next_action: null });
       case 'POST /payments':
         state.payment = 'PENDING';
         return ok(paymentOf('PENDING'), 201);
@@ -332,5 +335,19 @@ test('after a release the result is on screen, focus is on the times, and the vi
   await expect(page.getByText('did not book a visit', { exact: false })).toBeInViewport();
   await expect(page.getByRole('heading', { name: 'Choose a time' })).toBeFocused();
   await expect(page.getByText('You already have a booking with this doctor', { exact: false })).toBeVisible();
+  await checkPage(page);
+});
+
+test('cancel an open payment by keyboard, after confirming', async ({ page }) => {
+  await mockApi(page, { signedIn: true, payment: true });
+  await page.goto(`/account/appointments/${APPOINTMENT}`);
+  await page.getByLabel('Payment method').selectOption('GCASH');
+  await page.getByRole('button', { name: 'Continue to payment' }).click();
+  await page.getByRole('button', { name: 'Cancel this payment' }).press('Enter');
+  await expect(page.getByRole('button', { name: 'Yes, cancel the payment' })).toBeFocused();
+  await checkPage(page);
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('The payment was cancelled.')).toBeVisible();
+  await expect(page.getByLabel('Payment method')).toBeVisible();
   await checkPage(page);
 });

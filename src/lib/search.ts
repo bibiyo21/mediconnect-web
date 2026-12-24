@@ -232,13 +232,13 @@ export const AVAILABILITY_IGNORED_NOTICE = 'We could not use the date or time of
 export const dateRangeError = (today: string) => `Choose a date from today to ${formatDay(lastAvailabilityDate(today))}.`;
 
 export async function suggestSpecialties(base: string, q: string, signal?: AbortSignal): Promise<SpecialtySuggestion[]> {
-  const body = await getJson(url(base, '/search/specialties', { q: q.trim(), limit: 6 }), { signal });
+  const body = await withBrowserLimit(signal, (limited) => getJson(url(base, '/search/specialties', { q: q.trim(), limit: 6 }), { signal: limited }));
   return (body.data as SpecialtySuggestion[]) ?? [];
 }
 
 /** Verified organizations only, matched on names and aliases. An empty `q` lists them by name. */
 export async function suggestHmos(base: string, q: string, signal?: AbortSignal): Promise<HmoSuggestion[]> {
-  const body = await getJson(url(base, '/search/hmos', { q: q.trim(), limit: 20 }), { signal });
+  const body = await withBrowserLimit(signal, (limited) => getJson(url(base, '/search/hmos', { q: q.trim(), limit: 20 }), { signal: limited }));
   return (body.data as HmoSuggestion[]) ?? [];
 }
 

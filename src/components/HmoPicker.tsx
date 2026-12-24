@@ -2,7 +2,7 @@
 
 /** Find a listed HMO by name or alias, then choose it. Used by the card form and the search filter. */
 import { useEffect, useRef, useState } from 'react';
-import { SelectField, TextField } from '@/components/ui';
+import { Button, SelectField, TextField } from '@/components/ui';
 import { REGULATOR_WARNING } from '@/lib/hmo';
 import { isAbort, latestOnly, suggestHmos, type HmoSuggestion } from '@/lib/search';
 import { useDebouncedValue } from '@/lib/useDebouncedValue';
@@ -25,6 +25,7 @@ export function HmoPicker({ apiUrl, value, onChange, emptyLabel, name, error, va
   const q = useDebouncedValue(text.trim());
   const [list, setList] = useState<HmoSuggestion[] | 'loading' | 'error'>('loading');
   const [retry, setRetry] = useState(0);
+  const [retrying, setRetrying] = useState(false);
   const searches = useRef(latestOnly());
   // The chosen one stays selectable while the patient types another name.
   const [chosen, setChosen] = useState<HmoSuggestion | null>(null);
@@ -32,8 +33,15 @@ export function HmoPicker({ apiUrl, value, onChange, emptyLabel, name, error, va
   useEffect(() => {
     searches.current
       .run((signal) => suggestHmos(apiUrl, q, signal))
-      .then(setList)
-      .catch((e) => { if (!isAbort(e)) setList('error'); });
+      .then((next) => {
+        setList(next);
+        setRetrying(false);
+      })
+      .catch((e) => {
+        if (isAbort(e)) return;
+        setList('error');
+        setRetrying(false);
+      });
   }, [apiUrl, q, retry]);
 
   const found = Array.isArray(list) ? list : [];
@@ -66,7 +74,7 @@ export function HmoPicker({ apiUrl, value, onChange, emptyLabel, name, error, va
       </SelectField>
       {options.find((h) => h.id === value)?.regulator_not_listed ? <p className="notice notice--warning" role="status">{REGULATOR_WARNING}</p> : null}
       {list === 'error' ? (
-        <p role="alert" className="small">We could not load the HMO list. <button type="button" className="button button--secondary" onClick={() => setRetry((n) => n + 1)}>Try again</button></p>
+        <p role="alert" className="small">We could not load the HMO list. <Button type="button" variant="secondary" loading={retrying} onClick={() => { setRetrying(true); setRetry((n) => n + 1); }}>{retrying ? 'Trying again…' : 'Try again'}</Button></p>
       ) : Array.isArray(list) && list.length === 0 ? (
         <p role="status" className="muted small">No listed HMO matches that name.</p>
       ) : null}

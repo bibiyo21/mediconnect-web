@@ -3,7 +3,7 @@
  * parameter can never send a visitor to another site.
  */
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const ALLOWED = new RegExp(`^/(book/${UUID}(\\?slot=${UUID})?|account/appointments(/${UUID})?|account/(hmo-cards|family|profile|contact(\\?kind=mobile)?|devices|phone-alerts|delete|password|notifications)|payments/return)$`, 'i');
+const ALLOWED = new RegExp(`^/(book/${UUID}(\\?slot=${UUID})?|account/appointments(/${UUID})?|account/(hmo-cards|family|profile|contact(\\?kind=mobile)?|devices|phone-alerts|delete|password|notifications|clinic-invitations)|payments/return)$`, 'i');
 
 function readNext(search: string): string | null {
   const next = new URLSearchParams(search).get('next');

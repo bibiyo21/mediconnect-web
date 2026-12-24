@@ -15,6 +15,7 @@ const SECTIONS = [
   { href: '/account/appointments', label: 'My appointments' },
   { href: '/account/family', label: 'Family members' },
   { href: '/account/hmo-cards', label: 'HMO cards' },
+  { href: '/account/clinic-invitations', label: 'Clinic invitations' },
   { href: '/account/notifications', label: 'Notifications' },
   { href: '/account/phone-alerts', label: 'Phone alerts' },
   { href: '/account/devices', label: 'Devices' },

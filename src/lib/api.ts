@@ -88,7 +88,7 @@ export const setSessionCheck = (check: SessionCheck | null) => {
 /** The check failed, so nothing was sent. Not an unknown outcome: the request never left. */
 export const notConfirmed = () => new ApiError(0, 'We could not confirm who is signed in, so nothing was sent. Check your connection and try again.', {}, 'SESSION_UNCONFIRMED');
 
-type Envelope<T> = { data?: T; meta?: { next_cursor?: string | null; unread_count?: number }; message?: string; errors?: Record<string, string[]>; code?: string; reason_code?: string };
+type Envelope<T> = { data?: T; meta?: { next_cursor?: string | null; unread_count?: number; last_page?: number }; message?: string; errors?: Record<string, string[]>; code?: string; reason_code?: string };
 
 /** Returns the envelope; throws ApiError for any refusal. Network failures reject as they are. */
 interface Send {
@@ -185,9 +185,9 @@ export async function get<P extends GetPath>(path: P, options: CallOptions = {})
 }
 
 /** A cursor-paginated GET: the page and the cursor for the next one. */
-export async function getPage<P extends GetPath>(path: P, options: CallOptions = {}): Promise<{ data: GetData<P>; nextCursor: string | null; /** Notification pages only. Null: the server did not say, which is not the same as none. */ unreadCount: number | null }> {
+export async function getPage<P extends GetPath>(path: P, options: CallOptions = {}): Promise<{ data: GetData<P>; nextCursor: string | null; /** Notification pages only. Null: the server did not say, which is not the same as none. */ unreadCount: number | null; /** Numbered pages only. */ lastPage: number | null }> {
   const body = await request<GetData<P>>(urlFor(path, options), { ...readInit, signal: options.signal });
-  return { data: body.data as GetData<P>, nextCursor: body.meta?.next_cursor ?? null, unreadCount: body.meta?.unread_count ?? null };
+  return { data: body.data as GetData<P>, nextCursor: body.meta?.next_cursor ?? null, unreadCount: body.meta?.unread_count ?? null, lastPage: body.meta?.last_page ?? null };
 }
 
 /** A state-changing call: fetches Sanctum's CSRF cookie first, then echoes it back in X-XSRF-TOKEN. */

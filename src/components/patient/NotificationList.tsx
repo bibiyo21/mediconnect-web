@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@/components/ui';
 import { ApiError, getPage, postNotification, userMessage } from '@/lib/api';
 import { formatWhen } from '@/lib/appointments';
-import { notificationHref, type Notification } from '@/lib/notifications';
+import { INVITATIONS_PATH, notificationHref, type Notification } from '@/lib/notifications';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 import { useUnread } from './unread';
 
@@ -170,6 +170,7 @@ export function NotificationList() {
         {state.items.map((n) => {
           const href = notificationHref(n, hasOtherSide);
           const unread = !n.read_at;
+          const view = href === INVITATIONS_PATH ? 'View invitations' : 'View appointment';
           return (
             <li key={n.id} data-id={n.id} tabIndex={-1} className="directory-card">
               <h2>{n.title}</h2>
@@ -178,7 +179,7 @@ export function NotificationList() {
               <p className="muted small">{formatWhen(n.created_at)}</p>
               <div className="actions">
                 {href ? (
-                  <Link href={href} onClick={() => { if (unread) void markRead(n.id, false); }} aria-label={`View appointment: ${n.title}, ${formatWhen(n.created_at)}`}>View appointment</Link>
+                  <Link href={href} onClick={() => { if (unread) void markRead(n.id, false); }} aria-label={`${view}: ${n.title}, ${formatWhen(n.created_at)}`}>{view}</Link>
                 ) : null}
                 {unread ? (
                   <Button variant="secondary" loading={marking.has(n.id)} onClick={() => void markRead(n.id, true)} aria-label={`Mark as read: ${n.title}, ${formatWhen(n.created_at)}`}>Mark as read</Button>

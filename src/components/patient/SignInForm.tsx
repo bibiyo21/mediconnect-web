@@ -85,6 +85,8 @@ export function SignInForm() {
     if (data.mfa.setup_required) {
       // The server has opened a session limited to MFA setup, which this site cannot do: close it.
       const closed = await endSession();
+      // A window that checked while the limited session was open shows the two-step explanation: it reads again.
+      if (closed) announce();
       setPassword('');
       setChallengeId(null);
       setCode('');

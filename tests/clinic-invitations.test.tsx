@@ -5,7 +5,7 @@ import { ApiError } from '@/lib/api';
 import { afterSignIn } from '@/lib/next';
 import { notificationHref } from '@/lib/notifications';
 
-const session = { account: { id: 'u1', roles: ['PATIENT'] }, refresh: vi.fn() };
+const session = { account: { id: 'u1', roles: ['PATIENT'] }, refresh: vi.fn(), keepForTwoStep: vi.fn() };
 vi.mock('@/lib/session', () => ({ useSession: () => session, REQUEST_TIMEOUT_MS: 10_000 }));
 
 const api = vi.hoisted(() => ({ getPage: vi.fn(), post: vi.fn() }));

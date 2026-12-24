@@ -1,6 +1,7 @@
 import { REGULATOR_WARNING } from '@/lib/hmo';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { LinkPending } from '@/components/LinkPending';
 import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { BookingNotice, DirectoryUnavailableNotice } from '@/components/Directory';
@@ -22,8 +23,12 @@ export default async function DoctorPage({ params }: { params: Params }) {
 
   let doctor;
   let services: Awaited<ReturnType<typeof getDoctorServices>> = [];
+  // Started together; the doctor's own answer decides "not found" without waiting for the rest.
+  const servicesRead = getDoctorServices(id);
+  servicesRead.catch(() => {}); // awaited below; a missing doctor never gets there
   try {
-    [doctor, services] = await Promise.all([getDoctor(id), getDoctorServices(id)]);
+    doctor = await getDoctor(id);
+    if (doctor) services = await servicesRead;
   } catch (e) {
     if (!(e instanceof DirectoryUnavailable)) throw e;
     return (<><h1>Doctor</h1><DirectoryUnavailableNotice /></>);
@@ -33,12 +38,12 @@ export default async function DoctorPage({ params }: { params: Params }) {
   const online = services.filter((s) => s.consultation_type === 'ONLINE');
   return (
     <>
-      <p><Link href="/search">← Find a doctor</Link></p>
+      <p><Link href="/search">← Find a doctor<LinkPending /></Link></p>
       <h1>{doctor.display_name}</h1>
       <p className="lead">{[doctor.professional_title, doctor.primary_specialty].filter(Boolean).join(' · ')}</p>
       {doctor.licence_verified ? <p className="badge">PRC licence checked by MediConnect</p> : null}
       <BookingNotice />
-      {services.some((s) => s.consultation_type === 'IN_PERSON') ? <p><Link className="button" href={`/book/${id}`} prefetch={false}>See in-person times</Link></p> : null}
+      {services.some((s) => s.consultation_type === 'IN_PERSON') ? <p><Link className="button" href={`/book/${id}`} prefetch={false}>See in-person times<LinkPending /></Link></p> : null}
 
       <section className="detail-section" aria-labelledby="about">
         <h2 id="about">About</h2>
@@ -68,7 +73,7 @@ export default async function DoctorPage({ params }: { params: Params }) {
             const here = services.filter((s) => s.clinic_location_id === l.clinic_location_id);
             return (
               <li key={l.clinic_location_id} className="directory-card">
-                <h3><Link href={`/clinics/${l.clinic_id}`}>{l.clinic_name}</Link></h3>
+                <h3><Link href={`/clinics/${l.clinic_id}`}>{l.clinic_name}<LinkPending /></Link></h3>
                 <p className="muted">{l.location_name}, {l.city}</p>
                 <ServiceList services={here} />
               </li>

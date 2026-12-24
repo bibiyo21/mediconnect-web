@@ -121,6 +121,33 @@ const routes = [
   [/^\/api\/v1\/search\/specialties$/, () => ok(suggestions, searchMeta(2))],
 ];
 
+// Slow and hung answers (public pending state). Each spec uses its own id or word, so parallel projects never share state.
+// A `...-9…` doctor or clinic id and a `hang…` search word or city get no answer the first time, and a slow one after that.
+// A `...-8…` id is missing (404) while its other reads never answer.
+const seen = new Set();
+const FLAKY_ID = /^\/api\/v1\/(doctors|clinics)\/(01a1ed01-0000-7000-8000-9\d{11})(\/[a-z-]+)?$/;
+const MISSING_ID = /^\/api\/v1\/(doctors|clinics)\/01a1ed01-0000-7000-8000-8\d{11}(\/[a-z-]+)?$/;
+const SLOW_MS = 1000;
+
+/** null: never answer. A number: answer after that many milliseconds. */
+function delayFor(url) {
+  const missing = MISSING_ID.exec(url.pathname);
+  if (missing) return missing[2] ? null : 0;
+  const word = [url.searchParams.get('q'), url.searchParams.get('filter[city]')].find((v) => v?.startsWith('hang'));
+  if (!FLAKY_ID.test(url.pathname) && !word) return 0;
+  const key = url.pathname + (word ?? '');
+  if (seen.has(key)) return SLOW_MS;
+  seen.add(key);
+  return null;
+}
+
+function flaky(url) {
+  const [, kind, id, rest] = FLAKY_ID.exec(url.pathname) ?? [];
+  if (!kind) return null;
+  if (kind === 'doctors') return !rest ? ok({ ...doctor, id }) : ok(rest === '/services' ? services : []);
+  return !rest ? ok({ ...clinic, id }) : ok([]);
+}
+
 // The browser calls search directly (the backend allows the site's origin the same way, config/cors.php).
 const cors = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Headers': 'Accept, Content-Type, X-Account-Id', Vary: 'Origin' };
 
@@ -132,8 +159,12 @@ createServer((req, res) => {
     res.end();
     return;
   }
-  const answer = match ? match[1](url) : null;
-  const [status, body] = Array.isArray(answer) ? answer : [match || url.pathname === '/health' ? 200 : 404, answer ?? { success: false, message: 'Not found.', errors: {}, code: 'NOT_FOUND' }];
-  res.writeHead(status, { 'Content-Type': 'application/json', ...cors });
-  res.end(JSON.stringify(body));
+  const delay = delayFor(url);
+  if (delay === null) return;
+  const answer = match ? match[1](url) : flaky(url);
+  const [status, body] = Array.isArray(answer) ? answer : [answer || url.pathname === '/health' ? 200 : 404, answer ?? { success: false, message: 'Not found.', errors: {}, code: 'NOT_FOUND' }];
+  setTimeout(() => {
+    res.writeHead(status, { 'Content-Type': 'application/json', ...cors });
+    res.end(JSON.stringify(body));
+  }, delay);
 }).listen(PORT, '127.0.0.1');

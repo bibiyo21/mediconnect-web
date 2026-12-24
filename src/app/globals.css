@@ -68,6 +68,11 @@ main { max-width: var(--size-content-max); margin: 0 auto; padding: var(--space-
 .form-card .notice--error { background: var(--color-error-soft); }
 .page-links { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin: var(--space-6) 0; }
 .page-links a { min-height: var(--size-touch-target); display: inline-flex; align-items: center; }
+/* The pressed link while its page loads: zero width, so nothing moves; the ring hangs just after the text. */
+.link-pending { display: inline-block; position: relative; width: 0; height: var(--space-3); }
+.link-pending__ring { position: absolute; top: 0; left: var(--space-1); width: var(--space-2); height: var(--space-2); border: calc(2 * var(--size-hairline)) solid currentColor; border-right-color: transparent; border-radius: 50%; animation: link-pending-spin var(--duration-skeleton) linear infinite; }
+@keyframes link-pending-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .link-pending__ring { animation: none; } }
 .detail-section { margin-top: var(--space-8); padding-top: var(--space-6); border-top: var(--size-hairline) solid var(--color-border); }
 .detail-section h2 { margin-top: 0; }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-6); margin: var(--space-4) 0; }

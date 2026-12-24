@@ -35,6 +35,7 @@ import {
   type TimeOfDay,
 } from '@/lib/search';
 import { HmoPicker } from '@/components/HmoPicker';
+import { LinkPending } from '@/components/LinkPending';
 import { useDebouncedValue } from '@/lib/useDebouncedValue';
 
 type Specialty = { id: string; name: string };
@@ -433,7 +434,7 @@ function ResultCard({ doctor: d }: { doctor: DoctorResult }) {
   const next = formatNextOpen(d.next_available_at);
   return (
     <li className="directory-card">
-      <h2><Link href={`/doctors/${d.doctor_id}`}>{d.display_name}</Link></h2>
+      <h2><Link href={`/doctors/${d.doctor_id}`}>{d.display_name}<LinkPending /></Link></h2>
       <p className="muted">{[d.professional_title, d.specialties.join(', ')].filter(Boolean).join(' · ') || 'Doctor'}</p>
       {d.is_verified ? <p className="badge">PRC licence checked</p> : null}
       {d.locations.length > 0 ? (

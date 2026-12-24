@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { LinkPending } from '@/components/LinkPending';
 import { notFound } from 'next/navigation';
 import { BookingNotice, DirectoryUnavailableNotice } from '@/components/Directory';
 import { DAYS, DirectoryUnavailable, getClinic, getClinicDoctors, isUuid } from '@/lib/directory';
@@ -18,8 +19,12 @@ export default async function ClinicPage({ params }: { params: Params }) {
 
   let clinic;
   let doctors: Awaited<ReturnType<typeof getClinicDoctors>> = [];
+  // Started together; the clinic's own answer decides "not found" without waiting for the rest.
+  const doctorsRead = getClinicDoctors(id);
+  doctorsRead.catch(() => {}); // awaited below; a missing clinic never gets there
   try {
-    [clinic, doctors] = await Promise.all([getClinic(id), getClinicDoctors(id)]);
+    clinic = await getClinic(id);
+    if (clinic) doctors = await doctorsRead;
   } catch (e) {
     if (!(e instanceof DirectoryUnavailable)) throw e;
     return (<><h1>Clinic</h1><DirectoryUnavailableNotice /></>);
@@ -29,7 +34,7 @@ export default async function ClinicPage({ params }: { params: Params }) {
 
   return (
     <>
-      <p><Link href="/clinics">← All clinics</Link></p>
+      <p><Link href="/clinics">← All clinics<LinkPending /></Link></p>
       <h1>{clinic.name}</h1>
       <p className="lead">{clinic.description ?? clinic.organization_name}</p>
       <BookingNotice />
@@ -50,7 +55,7 @@ export default async function ClinicPage({ params }: { params: Params }) {
             <h3>Doctors here</h3>
             {here.length === 0 ? <p className="muted">No doctors listed at this branch yet.</p> : (
               <ul className="plain-list">
-                {here.map((d) => <li key={d.id}><Link href={`/doctors/${d.id}`}>{d.display_name}</Link>{d.primary_specialty ? <span className="muted"> · {d.primary_specialty}</span> : null}</li>)}
+                {here.map((d) => <li key={d.id}><Link href={`/doctors/${d.id}`}>{d.display_name}<LinkPending /></Link>{d.primary_specialty ? <span className="muted"> · {d.primary_specialty}</span> : null}</li>)}
               </ul>
             )}
           </section>

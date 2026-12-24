@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { LinkPending } from '@/components/LinkPending';
 
 export function SiteHeader() {
   return (
@@ -10,8 +11,8 @@ export function SiteHeader() {
           <span>MediConnect</span>
         </Link>
         <ul className="nav-links">
-          <li><Link href="/search">Find a doctor</Link></li>
-          <li><Link href="/clinics">Clinics</Link></li>
+          <li><Link href="/search">Find a doctor<LinkPending /></Link></li>
+          <li><Link href="/clinics">Clinics<LinkPending /></Link></li>
           {/* A plain link: public pages never call the session endpoint. /account sends signed-out visitors to sign in. */}
           <li><Link href="/account" prefetch={false}>My account</Link></li>
         </ul>

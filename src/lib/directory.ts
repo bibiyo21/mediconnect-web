@@ -1,4 +1,6 @@
 import type { components } from '@mediconnect/api-types';
+import { cache } from 'react';
+import { SERVER_READ_LIMIT_MS } from '@/lib/search';
 import { readSlots, type AvailabilitySlot } from '@/lib/availability';
 
 /**
@@ -23,20 +25,28 @@ export class DirectoryUnavailable extends Error {}
 
 type Envelope<T> = { success: boolean; data: T; meta?: Page };
 
-/** GET a public endpoint. Returns null on 404; throws DirectoryUnavailable on anything else. */
+/** GET a public endpoint. Returns null on 404; throws DirectoryUnavailable on anything else, a slow answer included. */
 async function get<T>(path: string, query: Record<string, string | number | undefined> = {}): Promise<Envelope<T> | null> {
   const url = new URL(API_URL.replace(/\/$/, '') + path);
   for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
-  let response: Response;
+  return (await read(url.href)) as Envelope<T> | null;
+}
+
+/**
+ * A fetch with a signal is not de-duplicated by Next, so `cache` keeps one request
+ * per page view for the title and the page. It does not keep anything between views.
+ */
+const read = cache(async (url: string): Promise<unknown> => {
   try {
-    response = await fetch(url, { headers: { Accept: 'application/json' }, next: { revalidate: 60 } });
-  } catch {
+    const response = await fetch(url, { headers: { Accept: 'application/json' }, next: { revalidate: 60 }, signal: AbortSignal.timeout(SERVER_READ_LIMIT_MS) });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new DirectoryUnavailable(`The directory answered ${response.status}.`);
+    return await response.json();
+  } catch (e) {
+    if (e instanceof DirectoryUnavailable) throw e;
     throw new DirectoryUnavailable('The directory is unreachable.');
   }
-  if (response.status === 404) return null;
-  if (!response.ok) throw new DirectoryUnavailable(`The directory answered ${response.status}.`);
-  return (await response.json()) as Envelope<T>;
-}
+});
 
 export async function listDoctors(filters: { page?: number; city?: string; specialty_id?: string; consultation_type?: string }) {
   const result = await get<PublicDoctor[]>('/doctors', { page: filters.page, 'filter[city]': filters.city, 'filter[specialty_id]': filters.specialty_id, 'filter[consultation_type]': filters.consultation_type });

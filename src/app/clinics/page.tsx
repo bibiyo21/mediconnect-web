@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { ClinicFilter } from '@/components/ClinicFilter';
 import { BookingNotice, DirectoryUnavailableNotice, PageLinks } from '@/components/Directory';
+import { LinkPending } from '@/components/LinkPending';
 import { DirectoryUnavailable, listClinics, type PublicClinic } from '@/lib/directory';
 
 export const metadata: Metadata = { title: 'Clinics', description: 'Clinics in the Philippines with their locations, hours and doctors.' };
@@ -28,20 +30,15 @@ export default async function ClinicsPage({ searchParams }: { searchParams: Sear
       <h1>Clinics</h1>
       <p className="lead">Clinics on MediConnect, with their branches, opening hours and doctors.</p>
       <BookingNotice />
-      <form className="directory-filters" method="get" action="/clinics" role="search" aria-label="Filter clinics">
-        <label>
-          City
-          <input name="city" defaultValue={city ?? ''} placeholder="For example Makati" />
-        </label>
-        <button className="button" type="submit">Show clinics</button>
-      </form>
+      {/* Remounted when the city changes, so Back and Forward show the city of the page. */}
+      <ClinicFilter key={city ?? ''} city={city ?? ''} />
       {unavailable ? <DirectoryUnavailableNotice /> : null}
       {!unavailable && clinics.length === 0 ? <p className="empty">No clinics match yet.</p> : null}
       {clinics.length > 0 ? (
         <ul className="directory-list">
           {clinics.map((c) => (
             <li key={c.id} className="directory-card">
-              <h2><Link href={`/clinics/${c.id}`}>{c.name}</Link></h2>
+              <h2><Link href={`/clinics/${c.id}`}>{c.name}<LinkPending /></Link></h2>
               <p className="muted">{c.locations.map((l) => `${l.name}, ${l.city}`).join(' · ')}</p>
               {c.description ? <p>{c.description}</p> : null}
             </li>

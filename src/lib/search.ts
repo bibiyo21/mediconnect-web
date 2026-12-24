@@ -146,6 +146,13 @@ export function apiQuery(filters: SearchFilters, options: { cursor?: string; coo
   return query;
 }
 
+/**
+ * How long a read may take before the patient is told it failed. The server reads
+ * a nearby API; the browser may be on a slow mobile connection, so it waits longer.
+ */
+export const SERVER_READ_LIMIT_MS = 5000;
+export const BROWSER_SEARCH_LIMIT_MS = 10_000;
+
 export class SearchFailed extends Error {
   constructor(readonly status: number) {
     super(`Search answered ${status}.`);
@@ -176,9 +183,35 @@ function readMeta(meta: unknown): Omit<SearchPage, 'doctors'> {
   return { found: Number(m.found ?? 0) || 0, nextCursor: typeof m.next_cursor === 'string' ? m.next_cursor : null, degraded: m.degraded === true };
 }
 
-export async function searchDoctors(base: string, filters: SearchFilters, options: { cursor?: string; coords?: Coords | null; signal?: AbortSignal; server?: boolean; today?: string } = {}): Promise<SearchPage> {
+/**
+ * A signal that ends a browser search after the limit, or when the caller cancels it.
+ * Not AbortSignal.any: older phone browsers lack it.
+ */
+async function withBrowserLimit<T>(outer: AbortSignal | undefined, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(outer?.reason);
+  if (outer?.aborted) cancel();
+  else outer?.addEventListener('abort', cancel);
+  const timer = setTimeout(() => controller.abort(new DOMException('The search took too long.', 'TimeoutError')), BROWSER_SEARCH_LIMIT_MS);
+  try {
+    return await task(controller.signal);
+  } finally {
+    clearTimeout(timer);
+    outer?.removeEventListener('abort', cancel);
+  }
+}
+
+export async function searchDoctors(base: string, filters: SearchFilters, options: SearchOptions = {}): Promise<SearchPage> {
+  if (options.server) return readSearch(base, filters, options, AbortSignal.timeout(SERVER_READ_LIMIT_MS));
+  return withBrowserLimit(options.signal, (signal) => readSearch(base, filters, options, signal));
+}
+
+type SearchOptions = { cursor?: string; coords?: Coords | null; signal?: AbortSignal; server?: boolean; today?: string };
+
+/** One time limit covers the whole read, the second request after a refused date included. */
+async function readSearch(base: string, filters: SearchFilters, options: SearchOptions, signal: AbortSignal): Promise<SearchPage> {
   // Free-text queries are not cached by Next on the server: the keys are unbounded (the API caches in Redis).
-  const init = { signal: options.signal, ...(options.server ? { cache: 'no-store' as const } : {}) };
+  const init = { signal, ...(options.server ? { cache: 'no-store' as const } : {}) };
   const query = apiQuery(filters, options);
   try {
     const body = await getJson(url(base, '/search/doctors', query), init);

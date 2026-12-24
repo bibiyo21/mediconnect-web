@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { LinkPending } from '@/components/LinkPending';
 import { BOOKING_STATUS } from '@/lib/directory';
 
 /* eslint-disable @next/next/no-img-element -- static SVG icons and a pre-sized WebP with srcset; no optimiser needed */
@@ -38,7 +39,7 @@ export default function HomePage() {
             MediConnect is in development. You can search verified doctors and clinics. {BOOKING_STATUS}
           </p>
           <div className="hero__actions">
-            <Link className="button" href="/search">Find a doctor</Link>
+            <Link className="button" href="/search">Find a doctor<LinkPending /></Link>
             <a className="button button--secondary" href="#features">See what is coming</a>
           </div>
         </div>

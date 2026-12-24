@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { LinkPending } from '@/components/LinkPending';
 import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { DirectoryUnavailableNotice } from '@/components/Directory';
@@ -15,8 +16,12 @@ export default async function BookPage({ params }: { params: Promise<{ id: strin
 
   let doctor;
   let services: Awaited<ReturnType<typeof getDoctorServices>> = [];
+  // Started together; the doctor's own answer decides "not found" without waiting for the rest.
+  const servicesRead = getDoctorServices(id);
+  servicesRead.catch(() => {}); // awaited below; a missing doctor never gets there
   try {
-    [doctor, services] = await Promise.all([getDoctor(id), getDoctorServices(id)]);
+    doctor = await getDoctor(id);
+    if (doctor) services = await servicesRead;
   } catch (e) {
     if (!(e instanceof DirectoryUnavailable)) throw e;
     return (<><h1>Book an appointment</h1><DirectoryUnavailableNotice /></>);
@@ -25,7 +30,7 @@ export default async function BookPage({ params }: { params: Promise<{ id: strin
 
   return (
     <>
-      <p><Link href={`/doctors/${id}`}>← Back to profile</Link></p>
+      <p><Link href={`/doctors/${id}`}>← Back to profile<LinkPending /></Link></p>
       <h1 className="wrap">Book with {doctor.display_name}</h1>
       <Suspense fallback={<p role="status" className="muted">Loading…</p>}>
         <BookingFlow

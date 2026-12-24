@@ -95,7 +95,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await checkPage(page);
       state.answer = 'closed';
       await accept.click();
-      await expect(page.getByText('The invitation from Santos Clinic 1 is no longer open.')).toBeVisible();
+      await expect(page.getByText('The invitation from Santos Clinic 1 is no longer open. If you accepted it earlier, you are already on the team.')).toBeVisible();
       await expect(accept).toHaveCount(0);
       await context.setOffline(true);
       await expect(page.getByText('You are offline. This may be out of date.')).toBeVisible();

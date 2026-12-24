@@ -75,6 +75,24 @@ describe('ClinicInvitations', () => {
     expect(await screen.findByText(/You are now a clinic manager at Santos Clinic 1\..*set it up there now/)).toBeTruthy();
   });
 
+  it('takes the role and the two-step warning from the accept answer, not from the list (B-1)', async () => {
+    api.getPage.mockResolvedValueOnce(page([invitation('1', { member_role: 'CLINIC_MANAGER' })])).mockResolvedValue(page([]));
+    api.post.mockResolvedValue(invitation('1', { member_role: 'CLINIC_STAFF', status: 'ACCEPTED' }));
+    render(<ClinicInvitations />);
+    await screen.findByText('Santos Clinic 1');
+    fireEvent.click(accept('1'));
+    expect(await screen.findByText(/You accepted\. You are now clinic staff at Santos Clinic 1\./)).toBeTruthy();
+    expect(screen.queryByText(/You are now a clinic manager/)).toBeNull();
+    expect(screen.queryByText(/If this account does not have two-step/)).toBeNull();
+  });
+
+  it('says for each role only the work the person can do (B-2)', async () => {
+    api.getPage.mockResolvedValue(page([invitation('1'), invitation('2', { member_role: 'CLINIC_MANAGER' })]));
+    render(<ClinicInvitations />);
+    expect(await screen.findByText('You can see the clinic’s appointments, check patients in, propose a new time, mark visits completed or missed, check HMO coverage and record HMO payments.')).toBeTruthy();
+    expect(screen.getByText('You can manage the clinic’s team, opening hours, doctors and schedules, its HMO accreditation and appointments, and see its reports and payments.')).toBeTruthy();
+  });
+
   it('asks a second time before declining', async () => {
     api.getPage.mockResolvedValueOnce(page([invitation('1')])).mockResolvedValue(page([]));
     api.post.mockResolvedValue(invitation('1', { status: 'DECLINED' }));
@@ -90,7 +108,7 @@ describe('ClinicInvitations', () => {
   });
 
   it.each([
-    [409, 'INVALID_STATE_TRANSITION', 'The invitation from Santos Clinic 1 is no longer open.'],
+    [409, 'INVALID_STATE_TRANSITION', 'The invitation from Santos Clinic 1 is no longer open. If you accepted it earlier, you are already on the team.'],
     [404, 'NOT_FOUND', 'We could not find the invitation from Santos Clinic 1. It may have been withdrawn.'],
   ])('%i: says so and takes it off the list, even when the reload fails', async (status, code, text) => {
     api.getPage.mockResolvedValueOnce(page([invitation('1')])).mockRejectedValue(new TypeError('offline'));

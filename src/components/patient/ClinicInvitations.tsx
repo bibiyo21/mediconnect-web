@@ -18,12 +18,12 @@ const ROLES: Record<string, { name: string; as: string; can: string }> = {
   CLINIC_MANAGER: {
     name: 'Clinic manager',
     as: 'a clinic manager',
-    can: 'You can manage the clinic’s team, opening hours, doctors and schedules, its HMO accreditation, appointments and walk-in queues, and see its reports and payments.',
+    can: 'You can manage the clinic’s team, opening hours, doctors and schedules, its HMO accreditation and appointments, and see its reports and payments.',
   },
   CLINIC_STAFF: {
     name: 'Clinic staff (front desk)',
     as: 'clinic staff',
-    can: 'You can see doctors and schedules, record whether a doctor is in, book, cancel and complete appointments, and register and call walk-in patients.',
+    can: 'You can see the clinic’s appointments, check patients in, propose a new time, mark visits completed or missed, check HMO coverage and record HMO payments.',
   },
 };
 const roleOf = (role: string) => ROLES[role] ?? { name: 'Clinic team member', as: 'a team member', can: '' };
@@ -37,7 +37,7 @@ const TWO_STEP_NOW = 'If this account does not have two-step sign-in yet, set it
 
 /** What to say when an answer was refused or got no reply. `gone`: the server says it can no longer be answered. */
 function failure(error: unknown, clinic: string, accept: boolean): { text: string; gone: boolean } {
-  if (error instanceof ApiError && error.code === 'INVALID_STATE_TRANSITION') return { text: `The invitation from ${clinic} is no longer open.`, gone: true };
+  if (error instanceof ApiError && error.code === 'INVALID_STATE_TRANSITION') return { text: `The invitation from ${clinic} is no longer open. If you accepted it earlier, you are already on the team.`, gone: true };
   if (error instanceof ApiError && error.status === 404) return { text: `We could not find the invitation from ${clinic}. It may have been withdrawn.`, gone: true };
   if (outcomeUnknown(error)) return { text: `We did not get an answer, so we do not know whether the invitation from ${clinic} was ${accept ? 'accepted' : 'declined'}. If it is still listed after the reload, you can try again.`, gone: false };
   return { text: userMessage(error), gone: false };
@@ -112,10 +112,12 @@ export function ClinicInvitations() {
     const clinic = invitation.clinic.name;
     let gone = false;
     try {
-      await post(`/me/clinic-invitations/{invitationId}/${accept ? 'accept' : 'decline'}`, undefined, { params: { invitationId: invitation.id }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      // The server says which role was given: it can differ from the one listed (B-1).
+      const answered = await post(`/me/clinic-invitations/{invitationId}/${accept ? 'accept' : 'decline'}`, undefined, { params: { invitationId: invitation.id }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
       gone = true;
-      const manager = invitation.member_role === 'CLINIC_MANAGER' ? ` ${TWO_STEP_NOW}` : '';
-      setMessage({ tone: 'success', text: accept ? `You accepted. You are now ${roleOf(invitation.member_role).as} at ${clinic}. ${WORK_PLACE}${manager}` : `You declined the invitation from ${clinic}.` });
+      const given = (answered as Invitation).member_role;
+      const manager = given === 'CLINIC_MANAGER' ? ` ${TWO_STEP_NOW}` : '';
+      setMessage({ tone: 'success', text: accept ? `You accepted. You are now ${roleOf(given).as} at ${clinic}. ${WORK_PLACE}${manager}` : `You declined the invitation from ${clinic}.` });
     } catch (error) {
       const found = failure(error, clinic, accept);
       gone = found.gone;

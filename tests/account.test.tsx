@@ -109,7 +109,7 @@ describe('sign in', () => {
     await mount(<SignInForm />);
     await signIn();
     expect(called('POST /auth/logout')).toHaveLength(1);
-    expect(screen.getByRole('alert').textContent).toContain('two-step verification set up first');
+    expect(screen.getByRole('alert').textContent).toContain('two-step sign-in set up first');
     expect(screen.queryByRole('button', { name: 'Try signing out again' })).toBeNull();
   });
 
@@ -126,7 +126,7 @@ describe('sign in', () => {
     const text = screen.getByRole('alert').textContent;
     if (href) expect(screen.getByRole('link', { name: href }).getAttribute('href')).toBe(href);
     else {
-      expect(text).toContain('the administration console; ask your administrator');
+      expect(text).toContain('the clinic console; ask your administrator');
       expect(screen.getByRole('alert').querySelector('a')).toBeNull();
     }
   });
@@ -136,7 +136,7 @@ describe('sign in', () => {
     server.routes['POST /auth/logout'] = fail(500, 'boom');
     await mount(<SignInForm />);
     await signIn();
-    expect(screen.getByText(/two-step verification set up first/)).toBeTruthy();
+    expect(screen.getByText(/two-step sign-in set up first/)).toBeTruthy();
     expect(screen.getByText(/could not finish signing you out/)).toBeTruthy();
     server.routes['POST /auth/logout'] = ok(null);
     await click('Try signing out again');

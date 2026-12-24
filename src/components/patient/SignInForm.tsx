@@ -13,7 +13,7 @@ import type { Errors } from '@/lib/validation';
 type LoginData = PostData<'/auth/login'> | PostData<'/auth/mfa/verify'>;
 
 const NO_SESSION = 'Your details were accepted, but this browser did not keep you signed in. Allow cookies and try again.';
-const MFA_SETUP = 'This account needs two-step verification set up first. That cannot be done on this website. Set it up in';
+const MFA_SETUP = 'This account needs two-step sign-in set up first. That cannot be done on this website. Set it up in';
 
 /** Only a web address is linked; anything else counts as no address. */
 function webAddress(value: string | null): string | null {
@@ -130,7 +130,7 @@ export function SignInForm() {
   if (challengeId) {
     return (
       <form key="mfa" ref={form} className="form-card" onSubmit={verify} noValidate>
-        <h1>Two-step verification</h1>
+        <h1>Two-step sign-in</h1>
         <p>Enter the 6-digit code from your authenticator app, or one of your recovery codes.</p>
         {formError ? <Notice tone="error">{formError}</Notice> : null}
         <TextField label="Code" autoComplete="one-time-code" maxLength={20} autoFocus value={code} onChange={(e) => setCode(e.target.value)} error={errors.code} />
@@ -147,7 +147,7 @@ export function SignInForm() {
       {formError ? <Notice tone="error">{formError}</Notice> : null}
       {mfaSetup ? (
         <Notice tone="error">
-          {MFA_SETUP} {mfaSetup.url ? <>the administration console: <a href={mfaSetup.url} target="_blank" rel="noopener noreferrer">{mfaSetup.url}</a> (opens a new tab).</> : 'the administration console; ask your administrator.'}
+          {MFA_SETUP} {mfaSetup.url ? <>the clinic console: <a href={mfaSetup.url} target="_blank" rel="noopener noreferrer">{mfaSetup.url}</a> (opens a new tab).</> : 'the clinic console; ask your administrator.'}
         </Notice>
       ) : null}
       {leftOpen ? (

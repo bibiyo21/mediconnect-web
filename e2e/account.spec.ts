@@ -185,14 +185,14 @@ test('says the service cannot be reached and recovers on retry', async ({ page }
   await expect(page.getByText('Juan Testpatient')).toBeVisible();
 });
 
-test('the two-step verification form is accessible and fits the screen', async ({ page }) => {
+test('the two-step sign-in form is accessible and fits the screen', async ({ page }) => {
   await mockApi(page, { mfa: true });
   await page.goto('/sign-in');
   await page.getByLabel('Email or mobile number').fill('juan.testpatient@example.test');
   await page.getByLabel('Password').fill('synthetic-pass-1');
   await page.getByLabel('Password').press('Enter');
   await expect(page.getByLabel('Code')).toBeFocused();
-  await checkPage(page, 'Two-step verification');
+  await checkPage(page, 'Two-step sign-in');
 });
 
 for (const [name, url] of [['named and linked', `https://console.example.test/mfa/setup/${'very-long-part-'.repeat(6)}`], ['unknown', null]] as const) {
@@ -202,11 +202,11 @@ for (const [name, url] of [['named and linked', `https://console.example.test/mf
     await page.getByLabel('Email or mobile number').fill('juan@example.test');
     await page.getByLabel('Password').fill('synthetic-pass-1');
     await page.getByLabel('Password').press('Enter');
-    const alert = page.getByRole('alert').filter({ hasText: 'two-step verification set up first' });
+    const alert = page.getByRole('alert').filter({ hasText: 'two-step sign-in set up first' });
     await expect(alert).toBeVisible();
     if (url) await expect(alert.getByRole('link', { name: url })).toHaveAttribute('href', url);
     else {
-      await expect(alert).toContainText('the administration console; ask your administrator');
+      await expect(alert).toContainText('the clinic console; ask your administrator');
       await expect(alert.getByRole('link')).toHaveCount(0);
     }
     await checkPage(page, 'Sign in');

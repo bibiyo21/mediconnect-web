@@ -18,7 +18,7 @@ Phase 1 is a shell: layout, home page and draft legal pages. Doctor, clinic and 
 
 - **The most recent press wins.** A new press of Sign in, Verify or Create account aborts the one before it (`newAttempt` in `src/lib/api.ts`), so an older answer signs nobody in, also when the newer press is refused. The button is off while its own press waits, so Enter twice sends one request.
 - A sign-in that succeeds also drops every other request still open (`announce` in `src/lib/session.tsx`).
-- The sign-out of a session that still owes two-step setup is stopped by a newer press, or by a sign-in in another tab.
+- The sign-out of a session that still owes two-step setup is stopped by a newer press, or by a sign-in in another tab. "Try signing out again" first asks who is signed in, and sends nothing unless the server still answers as signed out.
 - An aborted sign-in that the server still completes stays open there until it expires: the site has no token to end it.
 
 Two cases are accepted (verify-signin23, orchestrator decision 2026-12-25):

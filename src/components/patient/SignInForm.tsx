@@ -7,7 +7,7 @@ import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/components/ui';
 import { ApiError, newAttempt, post, serverFieldErrors, userMessage, type PostData } from '@/lib/api';
 import { afterSignIn, withNext } from '@/lib/next';
-import { REQUEST_TIMEOUT_MS, SESSION_CHANNEL, SIGNED_OUT, SIGNED_OUT_BROWSER, useSession } from '@/lib/session';
+import { REQUEST_TIMEOUT_MS, SESSION_CHANNEL, SIGNED_OUT, SIGNED_OUT_BROWSER, useSession, type SessionStatus } from '@/lib/session';
 import type { Errors } from '@/lib/validation';
 
 type LoginData = PostData<'/auth/login'> | PostData<'/auth/mfa/verify'>;
@@ -29,8 +29,11 @@ const STILL_SIGNED_IN = 'We could not finish signing you out of this browser, so
  * Ends the server session; false when it may still be open. A newer sign-in, pressed here (`newer`) or accepted in
  * another window, stops it: an answer that came after would take that person's cookie. There is then nothing left
  * to try again, as trying would sign the newer person out.
+ *
+ * `ask` checks who is signed in first, for a sign-out tried again later: a sign-in in another window shares this
+ * browser's cookie, so nothing is sent unless the server still answers as signed out.
  */
-async function endSession(newer: AbortSignal): Promise<boolean> {
+async function endSession(newer: AbortSignal, ask?: () => Promise<SessionStatus>): Promise<boolean> {
   const stop = new AbortController();
   let replaced = false;
   const replace = () => {
@@ -42,6 +45,9 @@ async function endSession(newer: AbortSignal): Promise<boolean> {
   windows?.addEventListener('message', (event) => event.data === 'changed' && replace());
   AbortSignal.timeout(REQUEST_TIMEOUT_MS).addEventListener('abort', () => stop.abort());
   try {
+    const found = await ask?.();
+    // Somebody is signed in here now (their page shows), or it cannot be told.
+    if (found && found !== 'signedOut') return replaced || found !== 'unavailable';
     await post('/auth/logout', undefined, { signal: stop.signal });
     return true;
   } catch (error) {
@@ -54,7 +60,7 @@ async function endSession(newer: AbortSignal): Promise<boolean> {
 
 export function SignInForm() {
   const router = useRouter();
-  const { status, notice, refresh, cancelCheck, announce } = useSession();
+  const { status, notice, refresh, cancelCheck, announce, clearNotice } = useSession();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [challengeId, setChallengeId] = useState<string | null>(null);
@@ -128,7 +134,9 @@ export function SignInForm() {
 
   const retrySignOut = async () => {
     setBusy(true);
-    setLeftOpen(!(await endSession(newAttempt())));
+    setLeftOpen(!(await endSession(newAttempt(), refresh)));
+    // The check above may have left the reason for two-step sign-in, which is already on screen here.
+    clearNotice();
     setBusy(false);
   };
 

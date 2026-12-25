@@ -23,6 +23,11 @@ async function startApi() {
     url: '',
     sessions,
     arrived: [] as string[],
+    /** Sign-outs that answer 500 and end nothing; the check of who is signed in that answers 500. */
+    logoutFails: 0,
+    meFails: false,
+    /** How many times it was asked who is signed in. */
+    checks: 0,
     refused: new Set<string>(),
     /** Headers, and so the cookie, are sent at once; only the body is held back. */
     early: new Set<string>(),
@@ -92,11 +97,24 @@ async function startApi() {
     if (path === '/auth/otp/verify') return ok<Data<'/auth/otp/verify', 'post'>>({ verification_token: 'v1', expires_in_minutes: 10 });
     if (path === '/auth/register') return signIn(body.first_name);
     if (path === '/auth/logout') {
+      if (api.logoutFails > 0) {
+        api.logoutFails -= 1;
+        api.arrived.push('failed logout');
+        return fail(500, 'SERVER_ERROR', 'Server Error');
+      }
       // The session ends when the request arrives; only the answer, with its empty cookie, can be held back.
       sessions.delete(cookie);
       api.arrived.push('logout');
       await gates.get('logout');
       return ok<Data<'/auth/logout', 'post'>>({}, { 'Set-Cookie': 'mc=guest; Path=/; HttpOnly' });
+    }
+    if (path === '/auth/me') {
+      // Judged by the cookie it came with; the answer can be held back.
+      const gate = gates.get('me');
+      gates.delete('me');
+      api.checks += 1;
+      await gate;
+      if (api.meFails) return fail(500, 'SERVER_ERROR', 'Server Error');
     }
     if (!me) return fail(401, 'UNAUTHENTICATED', 'Unauthenticated.');
     if (me.setup) return fail(401, 'MFA_REQUIRED', 'Set up multi-factor authentication to continue.');
@@ -307,4 +325,80 @@ test('a setup sign-out answered after a sign-in in another tab leaves that perso
   await settle(page);
   await other.reload();
   await onlyFirst(other);
+});
+
+/** "Late" owes two-step setup, and the site's own sign-out of that session got no answer. */
+async function setupSignOutFailed(page: Page) {
+  api.logoutFails = 1;
+  await page.goto('/sign-in');
+  await typeSignIn(page, 'late.setup');
+  await expect(page.getByText('We could not finish signing you out of this browser', { exact: false })).toBeVisible();
+}
+const tryAgain = (page: Page) => page.getByRole('button', { name: 'Try signing out again' });
+async function signInInAnotherTab(context: BrowserContext) {
+  const other = await context.newPage();
+  await other.goto('/sign-in');
+  await typeSignIn(other, 'first');
+  await expect(other.locator('main')).toContainText('First Cruz');
+  return other;
+}
+const loggedOut = () => api.arrived.filter((a) => a === 'logout').length;
+
+test('trying the sign-out again ends the session that was left open', async ({ page }) => {
+  await setupSignOutFailed(page);
+  await accessible(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await tryAgain(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(tryAgain(page)).toHaveCount(0);
+  expect(loggedOut()).toBe(1);
+  expect(await signedInAs(page.context())).toBeUndefined();
+  await expect(page.getByText('two-step sign-in set up first', { exact: false })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  // The next press starts clean.
+  api.refused.add('First');
+  await typeSignIn(page, 'first');
+  await expect(page.getByText('Those details do not match our records.')).toBeVisible();
+  await expect(page.getByText('This account now needs two-step sign-in', { exact: false })).toHaveCount(0);
+});
+
+test('trying the sign-out again after a sign-in in another tab leaves that person signed in', async ({ page, context }) => {
+  await setupSignOutFailed(page);
+  const other = await signInInAnotherTab(context);
+  await page.bringToFront();
+  await tryAgain(page).click();
+  // This tab shows who is signed in now.
+  await expect(page.locator('main')).toContainText('First Cruz');
+  expect(loggedOut()).toBe(0);
+  await other.reload();
+  await onlyFirst(other);
+});
+
+test('a sign-in in another tab while the sign-out is being tried again is not signed out', async ({ page, context }) => {
+  await setupSignOutFailed(page);
+  const before = api.checks;
+  api.hold('me');
+  await tryAgain(page).click();
+  await expect.poll(() => api.checks).toBeGreaterThan(before);
+  const other = await signInInAnotherTab(context);
+  api.release('me');
+  await settle(page);
+  expect(loggedOut()).toBe(0);
+  await other.reload();
+  await onlyFirst(other);
+});
+
+test('when who is signed in cannot be checked, no sign-out is sent and it can be tried later', async ({ page }) => {
+  await setupSignOutFailed(page);
+  api.meFails = true;
+  const before = api.checks;
+  await tryAgain(page).click();
+  await expect.poll(() => api.checks).toBeGreaterThan(before);
+  await settle(page);
+  expect(loggedOut()).toBe(0);
+  await expect(tryAgain(page)).toBeEnabled();
+  api.meFails = false;
+  await tryAgain(page).click();
+  await expect(tryAgain(page)).toHaveCount(0);
+  expect(loggedOut()).toBe(1);
 });

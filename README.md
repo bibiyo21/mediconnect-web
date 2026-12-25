@@ -1,6 +1,6 @@
 # mediconnect-web
 
-Next.js public, SEO-oriented MediConnect website. Holds no patient data.
+Next.js MediConnect website: the public, SEO-oriented pages, and the signed-in patient pages (booking, HMO cards), which call the API.
 
 ```bash
 pnpm install
@@ -9,3 +9,22 @@ pnpm test && pnpm typecheck && pnpm lint && pnpm build
 ```
 
 Phase 1 is a shell: layout, home page and draft legal pages. Doctor, clinic and specialty pages arrive with search (Phase 3). Security headers are set in `next.config.ts`. Specification: [mediconnect-docs](https://github.com/bibiyo21/mediconnect-docs).
+
+## Error reporting (Sentry)
+
+Off unless `NEXT_PUBLIC_SENTRY_DSN` is set when the site is built (see `.env.example`). Without it the SDK is
+not loaded in the browser or on the server and nothing is sent. CI and local development set none.
+
+The site holds patient data (booking, HMO cards) and calls the API, so a report is rebuilt from a short list of
+safe fields just before it is sent (`src/lib/sentry.ts`, `tests/sentry.test.ts`):
+
+- **Sent:** the error's kind, where in the built code it happened, the route pattern (`/doctors/*`), Next's error
+  digest, the method and status of earlier requests, the browser's User-Agent, environment and release.
+- **Not sent:** error messages, addresses, query strings, anything typed or clicked, console output, variables,
+  cookies, other headers, bodies, account or IP, screenshots, replay, performance traces.
+
+With a DSN, a `Content-Security-Policy: connect-src` header limits page script to the site, the API and the
+Sentry host. Source maps are not uploaded, so stack traces point into the built code.
+
+Before switching it on: choose the DSN and its region, turn on Sentry's "prevent storing of IP addresses",
+and say in the privacy notice that error reports go to Sentry.

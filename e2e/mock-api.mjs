@@ -118,6 +118,8 @@ const routes = [
   [/^\/api\/v1\/search\/hmos$/, () => ok([{ id: HMO, name: 'Sample Health HMO', organization_type: 'HMO' }], searchMeta(1))],
   [/^\/api\/v1\/specialties$/, () => ok([{ id: 'sp1', name: 'Pediatrics', slug: 'pediatrics' }])],
   [/^\/api\/v1\/search\/doctors$/, searchDoctors],
+  // A profile the page cannot draw: the server render fails (global-error.spec.ts).
+  [/^\/api\/v1\/doctors\/01a1ed01-0000-7000-8000-00000000dbad(\/[a-z-]+)?$/, () => ok({ display_name: 'ZZTYPED' })],
   [/^\/api\/v1\/search\/specialties$/, () => ok(suggestions, searchMeta(2))],
 ];
 

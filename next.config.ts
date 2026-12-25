@@ -6,7 +6,7 @@ const sharedCheckout = resolve(process.cwd(), '../shared');
 const turbopackAdditionalRoots = { sharedPackages: { path: sharedCheckout, ignoreIfMissing: true } };
 
 /**
- * Public site (no patient data). Security headers on every response; a strict
+ * Security headers on every response (the site also has signed-in patient pages). A strict
  * Content-Security-Policy with nonces is added when the first third-party
  * script (analytics, maps) is introduced.
  */
@@ -16,7 +16,20 @@ export const securityHeaders = [
   { key: 'X-Frame-Options', value: 'DENY' },
   { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
   { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(self)' },
+  ...sentryConnectPolicy(),
 ];
+
+/**
+ * Only when error reporting is switched on (a DSN at build time): page script may then connect to the
+ * site itself, the API and the one Sentry ingest host, and nowhere else. Without a DSN, no policy is sent.
+ */
+function sentryConnectPolicy() {
+  const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
+  if (!dsn) return [];
+  // An address that is not a URL fails the build here: better than a switched-on site that silently cannot report.
+  const origins = [dsn, process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000/api/v1'].map((url) => new URL(url).origin);
+  return [{ key: 'Content-Security-Policy', value: `connect-src 'self' ${origins.join(' ')}` }];
+}
 
 const nextConfig: NextConfig = {
   experimental: { turbopackAdditionalRoots },

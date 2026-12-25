@@ -12,7 +12,7 @@ import { ApiError, get, post, userMessage } from '@/lib/api';
 import { cancellationOutcome, formatDate, formatFee, formatWhen, inDoubt, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
 import { useSession } from '@/lib/session';
 
-type Reason = components['schemas']['CancellationReason'];
+type Reason = components['schemas']['CancelAppointmentRequest']['reason'];
 
 /** The reasons a patient may give (CancelAppointmentRequest). */
 const REASONS: [Reason, string][] = [

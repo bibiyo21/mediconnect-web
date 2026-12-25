@@ -159,7 +159,7 @@ test('from the profile: pick a time, sign in, come back, hold, book and see it i
   await page.getByRole('button', { name: 'Hold this time' }).click();
   await expect(page.getByRole('heading', { name: 'Check and book' })).toBeFocused();
   await expect(page.getByText('This time is held until', { exact: false })).toBeVisible();
-  await expect(page.getByText('and you will not have a visit', { exact: false })).toBeVisible();
+  await expect(page.getByText('and you do not have a visit. Online payment is still being set up', { exact: false })).toBeVisible();
   await checkPage(page);
   await page.getByRole('button', { name: 'Reserve this time' }).click();
 

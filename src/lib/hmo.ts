@@ -18,7 +18,7 @@ const MOVE_REOPENS = 'Moving asks the clinic to check your HMO coverage again. Y
 export const REGULATOR_WARNING = 'The official regulator does not list this HMO at the moment, so it cannot be used for a new booking.';
 
 /** 422 `hmo_not_on_register` on a booking. */
-export const NOT_ON_REGISTER = `${REGULATOR_WARNING} Nothing was booked. Choose another card, or Self-pay.`;
+export const NOT_ON_REGISTER = `${REGULATOR_WARNING} Nothing was booked. Choose another card, or “I will pay myself”.`;
 
 /** After an agreement to pay, a move skips the HMO checks and keeps the agreement. Otherwise it reopens the check. */
 export const moveNote = (selfPayConsented: boolean) =>

@@ -19,7 +19,7 @@ import { COVERAGE_PENDING, NOT_ON_REGISTER } from '@/lib/hmo';
 import { NEXT_OPEN_DAYS, nextOpenWindow, openSlots, type AvailabilitySlot } from '@/lib/availability';
 import { signInHref, withNext } from '@/lib/next';
 import { useSession } from '@/lib/session';
-import { bookLabel, readTerms, termsChanges, type PaymentChoice, type Terms } from '@/lib/terms';
+import { bookLabel, PAYMENT_CONFIRMS, readTerms, termsChanges, type PaymentChoice, type Terms } from '@/lib/terms';
 
 type Service = { id: string; name: string; minutes: number; fee: string };
 type Location = { id: string; label: string };
@@ -305,7 +305,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           <dt>When</dt><dd>{formatWhen(booked.starts_at, booked.timezone)}</dd>
           <dt>Patient</dt><dd>{booked.patient.first_name} {booked.patient.last_name}</dd>
           <dt>Fee</dt><dd>{formatFee(booked.fee)}</dd>
-          <dt>Payment</dt><dd>{booked.payer_type === 'HMO' ? 'HMO' : 'Self-pay'}</dd>
+          <dt>Payment</dt><dd>{booked.payer_type === 'HMO' ? 'HMO' : 'I will pay myself'}</dd>
           <MoneyLines visit={booked} />
         </dl>
         <WaitingNotice visit={booked} />
@@ -374,7 +374,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         />
         {changes ? (
           <Notice tone="error">
-            <p>The terms of this booking changed, so nothing was booked. Check them and press the button again.</p>
+            <p>The price or rules changed, so nothing was booked. Check the changes, then try again.</p>
             {changes.length > 0 ? <ul>{changes.map((c) => <li key={c}>{c}</li>)}</ul> : null}
           </Notice>
         ) : null}
@@ -391,7 +391,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         ) : null}
         {!off || free || hmo ? null : (
           <p className="notice notice--warning" role="note">
-            {info.fee ? '' : 'If this service has a fee: '}Reserving does not confirm your visit; payment does. Online payment is still being set up and may not work yet. An unpaid time is released and you will not have a visit.
+            {info.fee ? PAYMENT_CONFIRMS : `If this service has a fee: ${PAYMENT_CONFIRMS.charAt(0).toLowerCase()}${PAYMENT_CONFIRMS.slice(1)}`}
           </p>
         )}
         {message ? <Notice tone="error">{message}</Notice> : null}
@@ -409,7 +409,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   return (
     <section className="detail-section wrap" aria-labelledby="times">
       <h2 id="times" ref={timesHeading} tabIndex={-1}>Choose a time</h2>
-      <p className="muted small">In-person visits only; online consultations cannot be booked yet. Times are in Philippine time and can change until you hold one. A self-pay visit that has to be paid online is confirmed only after payment, and online payment may not work yet.</p>
+      <p className="muted small">In-person visits only; online consultations cannot be booked yet. Times are in Philippine time and can change until you hold one. If you pay for a visit yourself and it has to be paid online, it is confirmed only after you pay. Online payment is still being set up and may not work yet.</p>
       {message ? <Notice tone={released ? 'success' : 'error'}>{message}</Notice> : null}
       {signedIn ? <ExistingVisits doctorId={doctorId} /> : null}
       {message?.includes('My appointments') ? <p><Link href="/account/appointments">My appointments</Link></p> : null}

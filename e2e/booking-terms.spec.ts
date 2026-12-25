@@ -83,12 +83,12 @@ test('terms, a required choice made by keyboard, and what is still to pay', asyn
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const api = await mockApi(page);
   await toReview(page);
-  await expect(page.getByText('Reservation fee reduced for your follow-up visit: ₱100.00 off')).toBeVisible();
+  await expect(page.getByText('Follow-up visit: the reservation fee is ₱100.00 lower, because our records show an earlier completed visit.')).toBeVisible();
   await page.getByRole('button', { name: 'Reserve this time' }).press('Enter');
   await expect(page.getByText('Choose how to pay.')).toBeVisible();
-  await expect(page.getByRole('radio', { name: /Pay the reservation fee online/ })).toBeFocused();
+  await expect(page.getByRole('radio', { name: /Pay the reservation fee:/ })).toBeFocused();
   await checkPage(page);
-  await page.getByRole('radio', { name: /Pay the reservation fee online/ }).press('Space');
+  await page.getByRole('radio', { name: /Pay the reservation fee:/ }).press('Space');
   await checkPage(page);
   await page.getByRole('button', { name: 'Reserve this time' }).press('Enter');
   await expect(page.getByRole('heading', { name: 'Waiting for payment (not confirmed)' })).toBeFocused();
@@ -111,7 +111,7 @@ test('changed terms are shown and asked again before anything is booked', async 
 test('a declined visit says so, without a payment or a refund', async ({ page }) => {
   await mockApi(page, { visit: { status: 'CANCELLED', cancellation_reason: 'BOOKING_DECLINED', cancelled_by_party: 'CLINIC', due_at_clinic: php(0) } });
   await page.goto(`/account/appointments/${VISIT}`);
-  await expect(page.getByText('The clinic declined this booking request.', { exact: false })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('The clinic declined this request.', { exact: false })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/refund/i)).toHaveCount(0);
   await checkPage(page);
 });

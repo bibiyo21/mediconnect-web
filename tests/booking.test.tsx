@@ -108,7 +108,7 @@ describe('booking', () => {
     await screen.findByRole('option', { name: 'Mia Testpatient' });
     fireEvent.change(screen.getByLabelText('Who is the visit for?'), { target: { value: 'dep1' } });
     await press('Hold this time');
-    expect(await screen.findByText(/An unpaid time is released and you will not have a visit/)).toBeTruthy();
+    expect(await screen.findByText('Your visit is confirmed only after you pay online. If you do not pay in time, the time is released and you do not have a visit. Online payment is still being set up and may not work yet.')).toBeTruthy();
     await press('Reserve this time');
     expect(await screen.findByText(/do not know whether your booking was made/)).toBeTruthy();
     await press('Reserve this time');
@@ -137,7 +137,7 @@ describe('booking', () => {
     routes['POST /appointments'] = [refuse(409, 'CONCURRENT_MODIFICATION', 'Busy.'), ok<Booked>({ ...appointment, status: 'CONFIRMED', fee: { amount: 0, currency: 'PHP' }, hold_expires_at: null }, 201)];
     flow('Free');
     await press('Hold this time');
-    expect(screen.queryByText(/you will not have a visit/)).toBeNull();
+    expect(screen.queryByText(/confirmed only after you pay online\. If you do not pay/)).toBeNull();
     await press('Book this time');
     expect(await screen.findByText(/busy for a moment/)).toBeTruthy();
     await press('Book this time');

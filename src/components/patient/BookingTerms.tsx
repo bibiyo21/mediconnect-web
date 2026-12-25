@@ -3,7 +3,7 @@
 /** What a self-pay visit costs, how it can be paid, and what booking and cancelling it mean. All from the server's terms. */
 import { useEffect, useRef } from 'react';
 import { formatFee } from '@/lib/appointments';
-import { freeCancelText, needsApproval, optionLabel, type PaymentChoice, type PaymentOption, type Terms } from '@/lib/terms';
+import { freeCancelText, needsApproval, optionLabel, PAYMENT_CONFIRMS, type PaymentChoice, type PaymentOption, type Terms } from '@/lib/terms';
 
 type Props = {
   terms: Terms;
@@ -28,6 +28,8 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
   const online = option ? option.choice !== 'CLINIC' : terms.payment_options.some((o) => o.choice !== 'CLINIC');
   const reduction = terms.follow_up_reduction;
   const fee = terms.reservation_fee;
+  const cancelText = freeCancelText(terms.cancellation, timeZone);
+  const cancelIfOnline = !option && terms.payment_options.some((o) => o.choice === 'CLINIC');
 
   return (
     <>
@@ -37,10 +39,7 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
           <dl className="facts">
             <dt>Consultation fee</dt><dd>{formatFee(terms.consultation_fee)}</dd>
             <dt>Reservation fee</dt>
-            <dd>{fee.amount > 0 ? `${formatFee(fee)}, ${terms.reservation_fee_deductible ? 'part of the consultation fee' : 'on top of the consultation fee'}` : reduction.amount > 0 ? 'Waived' : 'None'}</dd>
-            {reduction.amount > 0 ? (
-              <><dt>Follow-up visit</dt><dd>Reservation fee {fee.amount > 0 ? 'reduced' : 'waived'} for your follow-up visit: {formatFee(reduction)} off</dd></>
-            ) : null}
+            <dd>{fee.amount > 0 ? terms.reservation_fee_deductible ? `${formatFee(fee)}. The reservation fee is part of the consultation fee.` : `${formatFee(fee)}, on top of the consultation fee` : reduction.amount > 0 ? 'Waived' : 'None'}</dd>
             <dt>Total for this visit</dt><dd>{formatFee(terms.total_due)}</dd>
             {option && !several ? <><dt>How you pay</dt><dd>{option.choice === 'CLINIC' ? 'Pay at the clinic' : option.choice === 'RESERVATION_FEE' ? 'Reservation fee online' : 'Everything online'}</dd></> : null}
             {option ? (
@@ -50,6 +49,9 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
               </>
             ) : null}
           </dl>
+          {reduction.amount > 0 ? (
+            <p>Follow-up visit: {fee.amount > 0 ? `the reservation fee is ${formatFee(reduction)} lower` : `you do not pay the ${formatFee(reduction)} reservation fee`}, because our records show an earlier completed visit.</p>
+          ) : null}
           {several ? (
             <fieldset className="choices" disabled={disabled}>
               <legend>How do you want to pay?</legend>
@@ -66,20 +68,19 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
       ) : null}
       {option && option.choice !== 'CLINIC' ? (
         <p className="notice notice--warning" role="note">
-          Reserving does not confirm your visit; payment does. Online payment is still being set up and may not work yet. An unpaid time is released and you will not have a visit.
+          {PAYMENT_CONFIRMS}
         </p>
       ) : approval ? (
-        <p className="notice notice--warning" role="note">The clinic has to approve this booking. Your visit is not confirmed until it does. If the clinic does not answer in time, the request expires.</p>
+        <p className="notice notice--warning" role="note">The clinic must approve your request before your visit is confirmed. If it does not answer in time, the request ends and the time is released.</p>
       ) : option ? (
-        <p className="notice" role="note">Booking confirms your visit. You pay at the clinic.</p>
+        <p className="notice" role="note">You pay at the clinic. You do not pay anything online.</p>
       ) : null}
       {priced && online ? (
         <p>
-          {!option && terms.payment_options.some((o) => o.choice === 'CLINIC') ? 'If you pay online: ' : null}
-          {freeCancelText(terms.cancellation, timeZone)}
+          {cancelIfOnline ? `If you pay online: ${cancelText.charAt(0).toLowerCase()}${cancelText.slice(1)}` : cancelText}
         </p>
       ) : priced ? (
-        <p>Cancelling: nothing is paid online, so cancelling costs you nothing online.</p>
+        <p>You did not pay anything online, so there is nothing to refund.</p>
       ) : null}
     </>
   );

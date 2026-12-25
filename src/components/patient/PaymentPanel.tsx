@@ -41,6 +41,7 @@ const holdEnded = (iso: string | null) => iso !== null && Date.parse(iso) <= Dat
 function refundText({ status, amount }: NonNullable<Payment['refund']>): string {
   const money = formatFee(amount);
   if (status === 'SUCCEEDED') return `${money} was refunded.`;
+  if (status === 'REQUESTED') return `A refund of ${money} is requested and waits for staff approval. No money has been returned yet.`;
   if (status === 'FAILED' || status === 'REJECTED') return `A refund of ${money} did not go through. Contact the clinic.`;
   return `A refund of ${money} is recorded but not completed yet.`;
 }

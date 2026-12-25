@@ -161,7 +161,7 @@ export function AppointmentView({ id }: { id: string }) {
       <WaitingNotice visit={a} />
       {statusLabel(a) === 'Declined by the clinic' || unanswered(a) ? (
         <p className="notice notice--warning" role="note">
-          {unanswered(a) ? 'The clinic did not answer in time, so this request expired.' : 'The clinic declined this booking request.'} You do not have a visit. <Link href={`/book/${a.doctor.id}`}>Choose another time</Link>
+          {unanswered(a) ? 'The clinic did not answer in time, so this request ended.' : 'The clinic declined this request.'} You do not have a visit. <Link href={`/book/${a.doctor.id}`}>Book another time</Link>
         </p>
       ) : null}
       {a.needs_rescheduling ? <p className="notice notice--warning" role="note">The clinic changed its schedule and this appointment needs a new time. {a.reschedule_proposal ? 'See the proposed time below.' : a.allowed_actions.includes('reschedule') ? 'Move it below, or contact the clinic.' : 'Contact the clinic.'}</p> : null}
@@ -188,7 +188,7 @@ export function AppointmentView({ id }: { id: string }) {
         <dt>Where</dt><dd>{a.location ? `${a.location.clinic_name}, ${a.location.name}` : 'Online'}</dd>
         <dt>Service</dt><dd>{a.service.name}</dd>
         <dt>Patient</dt><dd>{a.patient.first_name} {a.patient.last_name}</dd>
-        <dt>Payment</dt><dd>{a.payer_type === 'HMO' ? (a.coverage?.self_pay_consented ? 'You pay the fee yourself' : 'HMO') : 'Self-pay'}</dd>
+        <dt>Payment</dt><dd>{a.payer_type === 'HMO' ? (a.coverage?.self_pay_consented ? 'You pay the fee yourself' : 'HMO') : 'I will pay myself'}</dd>
         <dt>Fee</dt><dd>{formatFee(a.fee)}</dd>
         <MoneyLines visit={a} />
         {/* refund_eligibility is what the policy allows, not money returned; PaymentPanel shows real refunds. */}

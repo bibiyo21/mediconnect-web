@@ -146,6 +146,13 @@ describe('paying for an appointment', () => {
     expect(screen.queryByLabelText('Payment method')).toBeNull();
   });
 
+  it('says that a requested refund waits for staff approval', async () => {
+    routes[APPOINTMENT] = [ok<Detail>({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
+    routes[PAYMENT] = [ok<Payment>({ ...payment, status: 'PAID', paid_at: soon, next_action: null, appointment_status: 'CANCELLED', refund: { status: 'REQUESTED', reason_code: 'PATIENT_CANCELLATION', amount: payment.amount } })];
+    view();
+    expect(await screen.findByText(/A refund of ₱650\.00 is requested and waits for staff approval\. No money has been returned yet\./)).toBeTruthy();
+  });
+
   it('reports a refund as not completed until it is', async () => {
     routes[APPOINTMENT] = [ok<Detail>({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
     routes[PAYMENT] = [ok<Payment>({ ...paid, appointment_status: 'CANCELLED', refund: { status: 'PROCESSING', reason_code: 'CAPTURE_ON_CANCELLED_BOOKING', amount: payment.amount } })];

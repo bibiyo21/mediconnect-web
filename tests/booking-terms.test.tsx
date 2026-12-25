@@ -38,6 +38,8 @@ const ok = <T = never,>(data: NoInfer<T>, status = 200): Reply => [status, { suc
 const refuse = (status: number, code: string, message: string, reason_code?: string, errors: Record<string, string[]> = {}): Reply => [status, { success: false, code, message, errors, reason_code }];
 
 const TERMS = 'GET /availability/holds/r1/terms';
+const NOTHING = 'You did not pay anything online, so there is nothing to refund.';
+const PAYS = 'Your visit is confirmed only after you pay online. If you do not pay in time, the time is released and you do not have a visit. Online payment is still being set up and may not work yet.';
 let routes: Record<string, Reply[]>;
 let calls: { route: string; key: string | undefined; body: unknown; query: string }[];
 
@@ -92,7 +94,7 @@ describe('while the server has no booking terms (404)', () => {
     routes['POST /appointments'] = [booked({ status: 'PENDING_PAYMENT', hold_expires_at: holdEnds })];
     await review();
     expect(screen.getByText('Listed fee')).toBeTruthy();
-    expect(page()).toContain('Reserving does not confirm your visit; payment does.');
+    expect(page()).toContain(PAYS);
     expect(screen.queryByText(/reservation fee/i)).toBeNull();
     await press('Reserve this time');
     await screen.findByRole('heading', { name: 'Waiting for payment (not confirmed)' });
@@ -139,12 +141,12 @@ describe('before booking', () => {
   it('shows the fees, what is paid now and at the clinic, and the cancellation rule', async () => {
     await review();
     expect(page()).toContain('Consultation fee₱1,000.00');
-    expect(page()).toContain('Reservation fee₱200.00, part of the consultation fee');
+    expect(page()).toContain('Reservation fee₱200.00. The reservation fee is part of the consultation fee.');
     expect(page()).toContain('Total for this visit₱1,000.00');
-    expect(screen.getByRole('radio', { name: /Pay the reservation fee online.*₱200\.00 now.*₱800\.00 at the clinic/ })).toBeTruthy();
-    expect(screen.getByRole('radio', { name: /Pay everything online.*₱1,000\.00 now/ })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: /Pay the reservation fee: ₱200\.00 online now, ₱800\.00 at the clinic/ })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: /Pay everything online: ₱1,000\.00 now, nothing at the clinic/ })).toBeTruthy();
     expect(screen.queryByRole('radio', { name: /Pay at the clinic/ })).toBeNull();
-    expect(page()).toMatch(/Cancel free until .*Jan 4, 2027/);
+    expect(page()).toMatch(/You can cancel for free until .*Jan 4, 2027.*If you paid online, cancelling before then sends a refund request, which staff must approve\. After that, no refund request is sent\./);
     expect(page()).not.toContain('Listed fee');
   });
 
@@ -154,10 +156,10 @@ describe('before booking', () => {
     await screen.findByRole('radio', { name: /Pay everything online/ });
     await press('Reserve this time');
     expect((await screen.findByRole('alert')).textContent).toContain('Choose how to pay.');
-    expect(document.activeElement).toBe(screen.getByRole('radio', { name: /Pay the reservation fee online/ }));
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: /Pay the reservation fee:/ }));
     expect(sent('POST /appointments')).toHaveLength(0);
-    await pick(/Pay the reservation fee online/);
-    expect(page()).toContain('Reserving does not confirm your visit; payment does.');
+    await pick(/Pay the reservation fee:/);
+    expect(page()).toContain(PAYS);
     await press('Reserve this time');
     await screen.findByRole('heading', { name: 'Waiting for payment (not confirmed)' });
     expect(sent('POST /appointments')[0].body).toEqual({ reservation_id: 'r1', payer_type: 'SELF_PAY', accepted_terms: 'hash-1', payment_choice: 'RESERVATION_FEE' });
@@ -170,13 +172,13 @@ describe('before booking', () => {
     routes[TERMS] = [ok<Terms>(terms({ reservation_fee: php(0), payment_options: [atClinic] }))];
     routes['POST /appointments'] = [booked({ due_at_clinic: php(100000) })];
     await review();
-    await screen.findByText(/Booking confirms your visit/);
+    await screen.findByText('You pay at the clinic. You do not pay anything online.');
     expect(screen.queryByRole('radio', { name: /Pay/ })).toBeNull();
     expect(page()).toContain('How you payPay at the clinic');
     expect(page()).toContain('Reservation feeNone');
-    expect(page()).toContain('cancelling costs you nothing online');
-    expect(page()).not.toMatch(/refund/i);
-    expect(page()).not.toContain('payment does');
+    expect(page()).toContain(NOTHING);
+    expect(page().replace(NOTHING, '')).not.toMatch(/refund/i);
+    expect(page()).not.toContain('confirmed only after you pay');
     await press('Book this time');
     await screen.findByRole('heading', { name: 'Appointment confirmed' });
     expect(sent('POST /appointments')[0].body).toEqual({ reservation_id: 'r1', payer_type: 'SELF_PAY', accepted_terms: 'hash-1', payment_choice: 'CLINIC' });
@@ -184,8 +186,8 @@ describe('before booking', () => {
   });
 
   it.each([
-    [{ reservation_fee: php(0), follow_up_reduction: php(20000), payment_options: [atClinic] }, 'Reservation fee waived for your follow-up visit: ₱200.00 off'],
-    [{ reservation_fee: php(10000), follow_up_reduction: php(10000) }, 'Reservation fee reduced for your follow-up visit: ₱100.00 off'],
+    [{ reservation_fee: php(0), follow_up_reduction: php(20000), payment_options: [atClinic] }, 'Follow-up visit: you do not pay the ₱200.00 reservation fee, because our records show an earlier completed visit.'],
+    [{ reservation_fee: php(10000), follow_up_reduction: php(10000) }, 'Follow-up visit: the reservation fee is ₱100.00 lower, because our records show an earlier completed visit.'],
   ])('labels a follow-up only as the server says (%#)', async (over, label) => {
     routes[TERMS] = [ok<Terms>(terms(over))];
     await review();
@@ -196,7 +198,7 @@ describe('before booking', () => {
     routes[TERMS] = [ok<Terms>(terms({ consultation_fee: php(0), reservation_fee: php(0), total_due: php(0), payment_options: [], approval_mode: 'MANUAL' }))];
     routes['POST /appointments'] = [booked({ status: 'PENDING_CONFIRMATION', fee: php(0), confirm_by: '2027-01-04T01:00:00Z' })];
     await review('Free');
-    await screen.findByText(/The clinic has to approve/);
+    await screen.findByText('The clinic must approve your request before your visit is confirmed. If it does not answer in time, the request ends and the time is released.');
     expect(page()).not.toContain('Consultation fee');
     await press('Send booking request');
     await screen.findByRole('heading', { name: 'Waiting for the clinic (not confirmed)' });
@@ -252,14 +254,15 @@ describe('sending the booking', () => {
     routes[TERMS] = [ok<Terms>(terms()), ok<Terms>(terms({ terms_hash: 'hash-2', reservation_fee: php(30000), payment_options: [{ ...feeOnline, online_due: php(30000), at_clinic_due: php(70000) }, allOnline] }))];
     routes['POST /appointments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'The terms changed.', 'terms_changed'), booked({ status: 'PENDING_PAYMENT', hold_expires_at: holdEnds })];
     await review();
-    await pick(/Pay the reservation fee online/);
+    await pick(/Pay the reservation fee:/);
     await press('Reserve this time');
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('nothing was booked');
+    expect(alert.textContent).toContain('The price or rules changed, so nothing was booked. Check the changes, then try again.');
+    expect(alert.textContent).toContain('Paying the reservation fee online: the amount now was ₱200.00, now ₱300.00.');
     expect(alert.textContent).toContain('Reservation fee: was ₱200.00, now ₱300.00');
     expect(sent('POST /appointments')).toHaveLength(1);
-    expect(screen.getByRole('radio', { name: /Pay the reservation fee online/ })).toHaveProperty('checked', false);
-    await pick(/Pay the reservation fee online/);
+    expect(screen.getByRole('radio', { name: /Pay the reservation fee:/ })).toHaveProperty('checked', false);
+    await pick(/Pay the reservation fee:/);
     await press('Reserve this time');
     await screen.findByRole('heading', { name: 'Waiting for payment (not confirmed)' });
     const [first, second] = sent('POST /appointments');
@@ -273,7 +276,7 @@ describe('sending the booking', () => {
     await pick(/Pay everything online/);
     await press('Reserve this time');
     await screen.findByRole('alert');
-    await pick(/Pay the reservation fee online/);
+    await pick(/Pay the reservation fee:/);
     await press('Reserve this time');
     await screen.findByRole('heading', { name: 'Appointment confirmed' });
     const [first, second] = sent('POST /appointments');
@@ -320,12 +323,12 @@ describe('a visit', () => {
 
   it('waits for the clinic with its deadline', async () => {
     await view({ status: 'PENDING_CONFIRMATION', confirm_by: '2027-01-04T01:00:00Z', fee: php(0) });
-    expect(page()).toMatch(/not confirmed yet\. The clinic has until .*Jan 4, 2027.* to answer\. If it does not, the request expires\./);
+    expect(page()).toMatch(/not confirmed yet\. The clinic has until .*Jan 4, 2027.* to answer\. If it does not, the request ends\./);
   });
 
   it.each<[string, Partial<Detail>, string, RegExp]>([
-    ['declined', { status: 'CANCELLED', cancellation_reason: 'BOOKING_DECLINED', cancelled_by_party: 'CLINIC' }, 'Declined by the clinic', /The clinic declined this booking request/],
-    ['expired unanswered', { status: 'EXPIRED', history: [{ from_status: 'PENDING_CONFIRMATION', to_status: 'EXPIRED', actor_type: 'SYSTEM', reason: 'APPROVAL_EXPIRED', occurred_at: '2027-01-04T01:00:00Z' }] }, 'Expired without an answer', /The clinic did not answer in time/],
+    ['declined', { status: 'CANCELLED', cancellation_reason: 'BOOKING_DECLINED', cancelled_by_party: 'CLINIC' }, 'Declined by the clinic', /The clinic declined this request\. You do not have a visit\. Book another time/],
+    ['expired unanswered', { status: 'EXPIRED', history: [{ from_status: 'PENDING_CONFIRMATION', to_status: 'EXPIRED', actor_type: 'SYSTEM', reason: 'APPROVAL_EXPIRED', occurred_at: '2027-01-04T01:00:00Z' }] }, 'Not answered in time', /The clinic did not answer in time, so this request ended\. You do not have a visit\./],
   ])('says it was %s', async (_, over, label, text) => {
     routes['GET /appointments/a1/payment'] = [noPayment];
     await view({ ...over, due_at_clinic: php(0) });
@@ -338,8 +341,8 @@ describe('a visit', () => {
     routes['GET /appointments/a1/payment'] = [noPayment];
     await view({ status: 'CONFIRMED', allowed_actions: ['cancel'], due_at_clinic: php(100000), cancellation_preview: { refund_eligibility: null, refund_request_amount: null, free_cancel_until: null } });
     await press('Cancel appointment');
-    await screen.findByText('Nothing was paid online for this appointment, so cancelling costs you nothing online.');
-    expect(screen.getByRole('button', { name: 'Yes, cancel it' }).closest('form')!.textContent).not.toMatch(/refund/i);
+    await screen.findByText(NOTHING);
+    expect(screen.getByRole('button', { name: 'Yes, cancel it' }).closest('form')!.textContent!.replace(NOTHING, '')).not.toMatch(/refund/i);
   });
 
   it('offers no move where the server offers none, and explains a refused move', async () => {
@@ -350,7 +353,7 @@ describe('a visit', () => {
 
   it.each([
     ['reschedule_needs_approval', /The clinic approved this time/],
-    ['reschedule_terms_changed', /booking rules/],
+    ['reschedule_terms_changed', /payment or approval rules for that time are different, so your visit was not moved\. Choose another time, ask the clinic, or cancel and book again\./],
   ])('explains %s', async (reason, text) => {
     routes['GET /appointments/a1/payment'] = [noPayment];
     routes[`GET /doctors/d1/availability`] = [ok<Data<'/doctors/{doctorId}/availability'>>([{ ...slot, clinic_location_id: null }])];
@@ -492,7 +495,7 @@ describe('changed terms of an HMO visit', () => {
 
   it('lists a rule that changed without a price', async () => {
     const alert = await refused(hmo({ terms_hash: 'hmo-2', approval_mode: 'MANUAL' }));
-    expect(alert.textContent).toContain('approve');
+    expect(alert.textContent).toContain('This visit now needs the clinic’s approval.');
   });
 });
 
@@ -531,4 +534,41 @@ it.each<[string, Terms['payment_options'], string]>([
   await review();
   await screen.findByRole('radio', { name: /Pay everything online/ });
   expect(screen.getByRole('button', { name })).toBeTruthy();
+});
+
+// The wording table of qa-fees26: texts that no earlier test reads.
+describe('one wording with the phone app', () => {
+  it('names the payer who pays themselves, and says the payment sentence without terms too', async () => {
+    delete routes[TERMS];
+    await review();
+    expect(screen.getByRole('radio', { name: 'I will pay myself' })).toBeTruthy();
+    expect(screen.getByText(PAYS)).toBeTruthy();
+    expect(page()).not.toContain('Self-pay');
+  });
+
+  it('says that nothing more happens to a request whose time to answer has passed', async () => {
+    await view({ status: 'PENDING_CONFIRMATION', confirm_by: '2026-01-04T01:00:00Z', fee: php(0) });
+    expect(page()).toMatch(/The clinic had until .*Jan 4, 2026.* to answer\. This request is ending\. You do not have a visit\./);
+    expect(page()).not.toContain('not confirmed yet');
+  });
+
+  it('labels the amount of a completed visit and the payer on the visit page', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status: 'COMPLETED', due_at_clinic: php(80000) });
+    expect(page()).toContain('Amount to pay at the clinic₱800.00');
+    expect(page()).toContain('PaymentI will pay myself');
+  });
+
+  it('says that a payment has not been received', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status: 'CONFIRMED', allowed_actions: ['cancel'], paid_online: php(0), due_online: php(20000), due_at_clinic: php(80000), cancellation_preview: { refund_eligibility: null, refund_request_amount: null, free_cancel_until: null } });
+    await press('Cancel appointment');
+    await screen.findByText('We have not received an online payment for this visit. If you have paid, contact the clinic.');
+  });
+
+  it('says that a free-cancellation time has ended before booking', async () => {
+    routes[TERMS] = [ok<Terms>(terms({ payment_options: [allOnline], cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: '2026-01-04T01:00:00Z' } }))];
+    await review();
+    await screen.findByText(/^Free cancellation for this time ended on .*Jan 4, 2026.*\. If you cancel, no refund request is sent\.$/);
+  });
 });

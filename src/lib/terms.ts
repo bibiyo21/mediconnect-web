@@ -33,18 +33,25 @@ export function bookLabel(terms: Terms, option: PaymentOption | undefined): stri
   return offered.length > 0 && offered.every((o) => o.choice !== 'CLINIC') ? 'Reserve this time' : 'Book this time';
 }
 
+/** Said wherever a visit waits for an online payment, also without terms. The last sentence stays until a payment provider is connected. */
+export const PAYMENT_CONFIRMS = 'Your visit is confirmed only after you pay online. If you do not pay in time, the time is released and you do not have a visit. Online payment is still being set up and may not work yet.';
+
 export function optionLabel(option: PaymentOption): string {
   if (option.choice === 'CLINIC') return `Pay at the clinic: nothing now, ${formatFee(option.at_clinic_due)} at the clinic`;
-  if (option.choice === 'RESERVATION_FEE') return `Pay the reservation fee online: ${formatFee(option.online_due)} now, ${formatFee(option.at_clinic_due)} at the clinic`;
-  return `Pay everything online: ${formatFee(option.online_due)} now`;
+  if (option.choice === 'RESERVATION_FEE') return `Pay the reservation fee: ${formatFee(option.online_due)} online now, ${formatFee(option.at_clinic_due)} at the clinic`;
+  return `Pay everything online: ${formatFee(option.online_due)} now, nothing at the clinic`;
 }
 
 /** The cancellation rule in plain words. No money is worked out: the time and the hours are the server's. */
-export function freeCancelText({ free_cancel_until: until, free_cancellation_hours: hours }: Terms['cancellation'], timeZone: string, now: Date = new Date()): string {
+export function freeCancelText({ free_cancel_until: until }: Terms['cancellation'], timeZone: string, now: Date = new Date()): string {
   return Date.parse(until) > now.getTime()
-    ? `Cancel free until ${formatWhen(until, timeZone)} (${hours} hours before the visit). After that, cancelling does not open a refund. A refund is a request that staff approve.`
-    : 'The free cancellation time for this visit has already passed, so cancelling will not open a refund.';
+    ? `You can cancel for free until ${formatWhen(until, timeZone)}. If you paid online, cancelling before then sends a refund request, which staff must approve. After that, no refund request is sent.`
+    : `Free cancellation for this time ended on ${formatWhen(until, timeZone)}. If you cancel, no refund request is sent.`;
 }
+
+const WAYS: Record<PaymentChoice, string> = { CLINIC: 'Paying at the clinic', RESERVATION_FEE: 'Paying the reservation fee online', FULL_ONLINE: 'Paying all online' };
+/** An amount of nothing is "none": "Free" would read as the visit being free. */
+const orNone = (amount: Terms['total_due']) => (amount.amount === 0 ? 'none' : formatFee(amount));
 
 /** What a patient would notice between two readings, for "the terms changed". */
 export function termsChanges(before: Terms, after: Terms, timeZone: string): string[] {
@@ -55,14 +62,26 @@ export function termsChanges(before: Terms, after: Terms, timeZone: string): str
   money('Consultation fee', before.consultation_fee, after.consultation_fee);
   // An HMO visit shows no amounts beyond the listed fee; its rules can change all the same.
   if (after.payer_type !== 'HMO') {
-    // No reservation fee is "none": "Free" would read as the visit being free.
-    money('Reservation fee', before.reservation_fee, after.reservation_fee, (fee) => (fee.amount === 0 ? 'none' : formatFee(fee)));
+    money('Reservation fee', before.reservation_fee, after.reservation_fee, orNone);
     money('Total for this visit', before.total_due, after.total_due);
   }
-  const ways = (t: Terms) => t.payment_options.map((o) => `${optionLabel(o)}${o.approval_mode === 'MANUAL' ? ', after the clinic approves' : ''}`).join('; ');
-  if (ways(before) !== ways(after) && after.payment_options.length > 0) out.push(`Ways to pay now: ${ways(after)}`);
-  if (before.approval_mode !== after.approval_mode) out.push(after.approval_mode === 'MANUAL' ? 'The clinic now has to approve the booking' : 'The clinic no longer has to approve the booking');
+  const approvalChange = (now: boolean) => `${now ? 'now needs' : 'no longer needs'} the clinic’s approval.`;
+  for (const option of after.payment_options) {
+    const name = WAYS[option.choice];
+    const was = before.payment_options.find((o) => o.choice === option.choice);
+    if (!was) out.push(`${name} is now offered.`);
+    else {
+      if (was.online_due.amount !== option.online_due.amount) out.push(`${name}: the amount now was ${orNone(was.online_due)}, now ${orNone(option.online_due)}.`);
+      if (was.at_clinic_due.amount !== option.at_clinic_due.amount) out.push(`${name}: the amount at the clinic was ${orNone(was.at_clinic_due)}, now ${orNone(option.at_clinic_due)}.`);
+      if (needsApproval(before, was) !== needsApproval(after, option)) out.push(`${name} ${approvalChange(needsApproval(after, option))}`);
+    }
+  }
+  for (const was of before.payment_options) {
+    if (!after.payment_options.some((o) => o.choice === was.choice)) out.push(`${WAYS[was.choice]} is no longer offered.`);
+  }
+  if (after.payment_options.length === 0 && needsApproval(before, undefined) !== needsApproval(after, undefined)) out.push(`This visit ${approvalChange(needsApproval(after, undefined))}`);
   const until = after.cancellation.free_cancel_until;
   if (before.cancellation.free_cancel_until !== until) out.push(`Free cancellation now ends ${formatWhen(until, timeZone)}`);
-  return out;
+  // Never ask the patient to check changes and then list none.
+  return out.length > 0 ? out : ['The clinic’s booking rules changed.'];
 }

@@ -76,7 +76,7 @@ export function moneyLines(a: Money & Pick<Appointment, 'status'>): [string, str
   if (a.paid_online && a.paid_online.amount > 0) lines.push([off ? 'Paid online, not returned so far' : 'Paid online', formatFee(a.paid_online)]);
   if (a.due_online && a.due_online.amount > 0) lines.push(['Still to pay online', formatFee(a.due_online)]);
   // No desk payment is recorded yet, so a completed visit cannot be said to owe it.
-  if (a.due_at_clinic && a.due_at_clinic.amount > 0) lines.push([a.status === 'COMPLETED' ? 'Set to be paid at the clinic' : 'To pay at the clinic', formatFee(a.due_at_clinic)]);
+  if (a.due_at_clinic && a.due_at_clinic.amount > 0) lines.push([a.status === 'COMPLETED' ? 'Amount to pay at the clinic' : 'To pay at the clinic', formatFee(a.due_at_clinic)]);
   return lines;
 }
 
@@ -90,8 +90,8 @@ export function waitingNote(a: Pick<Appointment, 'status' | 'confirm_by' | 'time
   if (!a.confirm_by) return `${base} The clinic has not answered.`;
   const at = formatWhen(a.confirm_by, a.timezone);
   return Date.parse(a.confirm_by) > now.getTime()
-    ? `${base} The clinic has until ${at} to answer. If it does not, the request expires.`
-    : `${base} The clinic had until ${at} to answer, so the request is expiring.`;
+    ? `${base} The clinic has until ${at} to answer. If it does not, the request ends.`
+    : `The clinic had until ${at} to answer. This request is ending. You do not have a visit.`;
 }
 
 /** The clinic never answered. Only the single read says so (its history). */
@@ -100,7 +100,7 @@ export const unanswered = (a: { status: Appointment['status']; history?: { to_st
 
 export function statusLabel(a: { status: Appointment['status']; cancellation_reason?: string | null; history?: { to_status: string; reason: string | null }[] }): string {
   if (a.status === 'CANCELLED' && a.cancellation_reason === 'BOOKING_DECLINED') return 'Declined by the clinic';
-  return unanswered(a) ? 'Expired without an answer' : STATUS_LABELS[a.status];
+  return unanswered(a) ? 'Not answered in time' : STATUS_LABELS[a.status];
 }
 
 /** What cancelling would do about money. Worded only from `refund_request_amount`: a request staff decide, never money sent. */
@@ -109,8 +109,8 @@ export function cancellationOutcome(preview: CancellationPreview, fee: { amount:
     return `Cancelling will open a refund request for ${formatFee(preview.refund_request_amount)}. Staff must approve it before any money is returned.`;
   }
   if (fee.amount === 0) return 'This appointment has no fee.';
-  if (paysAtClinic(visit)) return 'Nothing was paid online for this appointment, so cancelling costs you nothing online.';
-  if (visit.paid_online?.amount === 0) return 'We have not received an online payment for this appointment.';
+  if (paysAtClinic(visit)) return 'You did not pay anything online, so there is nothing to refund.';
+  if (visit.paid_online?.amount === 0) return 'We have not received an online payment for this visit. If you have paid, contact the clinic.';
   const ended = preview.refund_eligibility === 'NONE' ? 'The free cancellation period has ended. ' : '';
   return `${ended}Cancelling will not open a refund request. If you have paid, contact the clinic.`;
 }

@@ -54,7 +54,7 @@ export function HmoChoice({ dependentId, date, payer, cardId, disabled, stale, o
       <legend>How will you pay?</legend>
       <label className="checkbox">
         <input type="radio" name="payer" checked={payer === 'SELF_PAY'} onChange={() => { onPayer('SELF_PAY'); onCard(''); }} />
-        Self-pay
+        I will pay myself
       </label>
       <label className="checkbox">
         <input type="radio" name="payer" checked={payer === 'HMO'} onChange={() => { onPayer('HMO'); if (!Array.isArray(cards)) void load(); }} />

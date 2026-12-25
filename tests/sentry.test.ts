@@ -91,6 +91,7 @@ const places: [string, () => unknown][] = [
   ['the error message', () => capture(new Error(`no HMO called ${MARKER}`))],
   ['the error name', () => capture(Object.assign(new Error('x'), { name: MARKER }))],
   ['the message of the cause', () => capture(new Error('x', { cause: new Error(MARKER) }))],
+  ['a message line shaped like a stack frame', () => capture(new Error(`x\n    at ${MARKER} (memo:1:1)`))],
   ['a thrown string', () => capture(MARKER)],
   ['a thrown object', () => capture({ memberName: MARKER })],
   ['the page path', () => { window.history.replaceState(null, '', `/doctors/${MARKER}`); boom(); }],

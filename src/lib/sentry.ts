@@ -57,11 +57,15 @@ function codeFile(name: unknown): string | undefined {
   return at < 0 ? undefined : `app://${name.slice(at).split(/[?#]/, 1)[0]}`;
 }
 
-/** No variables, source lines or module paths: only where in the code it happened. */
+/**
+ * No variables, source lines or module paths: only where in the built code it happened. A function name is
+ * kept only beside such a file, because a line of an error message can be read as a frame of its own.
+ */
 function frame(raw: Obj): Obj {
+  const filename = codeFile(raw.filename);
   return {
-    filename: codeFile(raw.filename),
-    function: matching(raw.function, /^(?=.{1,100}$)(async |new )?[\w$<>]+(\.[\w$<>]+)*( \[as [\w$]+\])?$/),
+    filename,
+    function: filename ? matching(raw.function, /^(?=.{1,100}$)(async |new )?[\w$<>]+(\.[\w$<>]+)*( \[as [\w$]+\])?$/) : undefined,
     lineno: number(raw.lineno),
     colno: number(raw.colno),
     in_app: typeof raw.in_app === 'boolean' ? raw.in_app : undefined,

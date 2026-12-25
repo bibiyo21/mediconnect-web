@@ -23,6 +23,12 @@ safe fields just before it is sent (`src/lib/sentry.ts`, `tests/sentry.test.ts`)
 - **Not sent:** error messages, addresses, query strings, anything typed or clicked, console output, variables,
   cookies, other headers, bodies, account or IP, screenshots, replay, performance traces.
 
+A frame is kept only for a file of the site's build, at a position the message does not mention; function names are
+dropped if the message was changed after the error was made.
+
+`@sentry/node` installs Sentry's build tools with it (`@sentry/bundler-plugins`, and `sentry`, licence FSL-1.1:
+source-available, not open source). The site does not import them and the server build does not carry them.
+
 With a DSN, a `Content-Security-Policy: connect-src` header limits page script to the site, the API and the
 Sentry host. Source maps are not uploaded, so stack traces point into the built code.
 

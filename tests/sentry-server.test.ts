@@ -56,6 +56,14 @@ const places: [string, () => void, () => unknown][] = [
     });
   }, () => new Error('x')],
   ['the user', () => setUser({ id: MARKER, ip_address: MARKER }), () => new Error('x')],
+  ['a message line shaped like a frame of the site’s code', () => {}, () => new Error(`x\n    at ${MARKER} (https://a/_next/${MARKER}.js:3:4)`)],
+  ['a message line naming a file of the server', () => {}, () => new Error(`x\n    at ${MARKER} (/a/node_modules/${MARKER}.js:3:4)`)],
+  ['a frame-shaped line in a message that was changed afterwards', () => {}, () => {
+    const error = new Error(`x\n    at ${MARKER} (/a/node_modules/next/x.js:3:4)`);
+    void error.stack;
+    error.message = 'y';
+    return error;
+  }],
   // The source lines around the throw are this file, marker and all.
   ['source lines', () => {}, () => new Error('x') /* ZZTYPED */],
 ];
@@ -88,6 +96,17 @@ describe('nothing typed or personal leaves the server', () => {
     expect(event).not.toHaveProperty('request');
     expect(event).not.toHaveProperty('server_name');
     expect(event).not.toHaveProperty('contexts');
+  });
+
+  it('keeps the frames of the server’s own files', async () => {
+    start(transport);
+    const error = new TypeError('boom');
+    error.stack = 'TypeError: boom\n    at DoctorPage (/srv/web/.next/server/chunks/ssr/[root-of-the-server]__1cakrdskje-do._.js:2:30)';
+    await fail(error);
+    await flush(2000);
+    expect(JSON.parse(sent[0]!.split('\n')[2]!).exception.values[0].stacktrace.frames).toEqual([
+      expect.objectContaining({ filename: 'app:///.next/server/chunks/ssr/[root-of-the-server]__1cakrdskje-do._.js', function: 'DoctorPage', lineno: 2, colno: 30 }),
+    ]);
   });
 
   it('does nothing without a DSN', async () => {

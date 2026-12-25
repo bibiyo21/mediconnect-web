@@ -10,7 +10,7 @@ import {
   linkedErrorsIntegration,
   makeFetchTransport,
 } from '@sentry/browser';
-import { sentryOptions, templatePath } from './sentry';
+import { dropStaleNames, sentryOptions, templatePath } from './sentry';
 
 export function start(makeTransport: typeof makeFetchTransport = makeFetchTransport): void {
   init({
@@ -22,9 +22,9 @@ export function start(makeTransport: typeof makeFetchTransport = makeFetchTransp
       httpContextIntegration(),
       breadcrumbsIntegration({ dom: false, history: false, sentry: false, xhr: false, fetch: true }),
     ],
-    beforeSend(event) {
+    beforeSend(event, hint) {
       event.tags = { ...event.tags, route: templatePath(window.location.pathname) };
-      return event;
+      return dropStaleNames(event, hint.originalException);
     },
   });
 }

@@ -1,12 +1,13 @@
 // The server's Sentry SDK. Only instrumentation.ts imports this, and only when a DSN is set. It patches
 // nothing and traces nothing: it sends the errors Next hands to onRequestError.
 import { captureException, dedupeIntegration, getClient, init, linkedErrorsIntegration, makeNodeTransport } from '@sentry/node';
-import { sentryOptions } from './sentry';
+import { dropStaleNames, sentryOptions } from './sentry';
 
 export function start(makeTransport: typeof makeNodeTransport = makeNodeTransport): void {
   init({
     ...sentryOptions('node', makeTransport),
     integrations: [linkedErrorsIntegration(), dedupeIntegration()],
+    beforeSend: (event, hint) => dropStaleNames(event, hint.originalException),
     enableOpenTelemetrySetup: false,
     enableRuntimeChannelInjection: false,
     spotlight: false,

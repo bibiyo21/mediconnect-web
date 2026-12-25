@@ -49,34 +49,70 @@ const number = (value: unknown): number | undefined => (typeof value === 'number
 const object = (value: unknown): Obj => (typeof value === 'object' && value !== null ? (value as Obj) : {});
 const list = (value: unknown): Obj[] => (Array.isArray(value) ? value.map(object) : []);
 
+/** The names a build gives its files: hashed chunks for the browser, script files for the server. */
+const BUILT_FILES = [
+  /^\/_next\/static\/chunks\/(turbopack-)?[0-9a-z_.~-]{13,}\.js$/,
+  /^\/(\.next\/(dev\/)?server|node_modules)(\/[\w.@+~()[\]-]+)+\.[cm]?js$/,
+];
+
 /** Only the site's own built code and Node's: a page address (inline script, eval) is left out. */
 function codeFile(name: unknown): string | undefined {
   if (typeof name !== 'string') return undefined;
   if (/^node:[a-z_/]+$/.test(name)) return name;
   const at = name.search(/\/(_next|\.next|node_modules)\//);
-  return at < 0 ? undefined : `app://${name.slice(at).split(/[?#]/, 1)[0]}`;
+  const path = at < 0 ? '' : name.slice(at).split(/[?#]/, 1)[0]!;
+  return BUILT_FILES.some((pattern) => pattern.test(path)) ? `app://${path}` : undefined;
 }
 
 /**
- * No variables, source lines or module paths: only where in the built code it happened. A function name is
- * kept only beside such a file, because a line of an error message can be read as a frame of its own.
+ * No variables, source lines or module paths: only where in the built code it happened. A stack starts with the
+ * error's message, and the SDK reads any line shaped like a frame as one. So a frame needs a built file and a
+ * position, and one whose position is written in the message is left out.
  */
-function frame(raw: Obj): Obj {
-  const filename = codeFile(raw.filename);
-  return {
-    filename,
-    function: filename ? matching(raw.function, /^(?=.{1,100}$)(async |new )?[\w$<>]+(\.[\w$<>]+)*( \[as [\w$]+\])?$/) : undefined,
-    lineno: number(raw.lineno),
-    colno: number(raw.colno),
-    in_app: typeof raw.in_app === 'boolean' ? raw.in_app : undefined,
-  };
+function frames(raw: Obj[], message: unknown): Obj[] {
+  const text = typeof message === 'string' ? message.replace(/:0+(?=\d)/g, ':') : '';
+  return raw.flatMap((frame) => {
+    const filename = codeFile(frame.filename);
+    const lineno = number(frame.lineno);
+    const colno = number(frame.colno);
+    if (!filename || lineno === undefined || colno === undefined || text.includes(`:${lineno}:${colno}`)) return [];
+    return [{
+      filename,
+      function: matching(frame.function, /^(?=.{1,100}$)(async |new )?[\w$<>]+(\.[\w$<>]+)*( \[as [\w$]+\])?$/),
+      lineno,
+      colno,
+      in_app: typeof frame.in_app === 'boolean' ? frame.in_app : undefined,
+    }];
+  });
+}
+
+/**
+ * V8 writes the message at the head of the stack when the error is made. If it is no longer the message the error
+ * has, the check above cannot tell a line of the old one from a frame. Firefox and Safari put no message there.
+ */
+function staleStack(error: unknown, depth = 0): boolean {
+  const { message, stack, cause, errors } = object(error);
+  if (depth > 5) return true;
+  if (typeof stack === 'string' && /^\s+at /m.test(stack)) {
+    const at = typeof message === 'string' && message ? `${stack}\n`.indexOf(`${message}\n`) : -1;
+    if (message ? at < 0 || stack.slice(0, at).includes('\n') : !/^[\w$]+\n/.test(stack)) return true;
+  }
+  return [cause, ...(Array.isArray(errors) ? errors : [])].some((inner) => inner instanceof Error && staleStack(inner, depth + 1));
+}
+
+/** For `beforeSend`, the one place that still has the error itself: names are dropped when a stack is stale. */
+export function dropStaleNames<E extends { exception?: { values?: { stacktrace?: { frames?: { function?: string }[] } }[] } }>(event: E, error: unknown): E {
+  if (staleStack(error)) {
+    for (const value of event.exception?.values ?? []) for (const frame of value.stacktrace?.frames ?? []) delete frame.function;
+  }
+  return event;
 }
 
 function exception(raw: Obj): Obj {
   const mechanism = object(raw.mechanism);
   return {
     type: ERROR_TYPES.has(raw.type as string) ? raw.type : 'Error',
-    stacktrace: { frames: list(object(raw.stacktrace).frames).map(frame) },
+    stacktrace: { frames: frames(list(object(raw.stacktrace).frames), raw.value) },
     mechanism: {
       type: matching(mechanism.type, /^[a-z0-9_.]{1,80}$/) ?? 'generic',
       handled: typeof mechanism.handled === 'boolean' ? mechanism.handled : undefined,

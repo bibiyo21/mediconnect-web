@@ -26,7 +26,7 @@ import {
 } from '@sentry/browser';
 import { readdirSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sentryEnvironment, sentryOptions, templatePath } from '@/lib/sentry';
+import { safeEvent, sentryEnvironment, sentryOptions, templatePath } from '@/lib/sentry';
 import { capture, start } from '@/lib/sentry.browser';
 
 const MARKER = 'ZZTYPED';
@@ -92,6 +92,22 @@ const places: [string, () => unknown][] = [
   ['the error name', () => capture(Object.assign(new Error('x'), { name: MARKER }))],
   ['the message of the cause', () => capture(new Error('x', { cause: new Error(MARKER) }))],
   ['a message line shaped like a stack frame', () => capture(new Error(`x\n    at ${MARKER} (memo:1:1)`))],
+  ['a message line shaped like a frame of the site’s own code', () => capture(new Error(`x\n    at ${MARKER} (https://a/_next/${MARKER}.js:3:4)`))],
+  ['a message line naming a real built file', () => capture(new Error(`x\n    at ${MARKER} (https://a/_next/static/chunks/0d3krgq0humua.js:3:4)`))],
+  ['the same with zeros before the numbers', () => capture(new Error(`x\n    at ${MARKER} (https://a/_next/static/chunks/0d3krgq0humua.js:03:004)`))],
+  ['a frame-shaped line with no position', () => capture(new Error(`x\n    at ${MARKER} (https://a/_next/static/chunks/0d3krgq0humua.js)`))],
+  ['a frame-shaped line in a message that was changed afterwards', () => {
+    const error = new Error(`x\n    at ${MARKER} (https://a/_next/static/chunks/0d3krgq0humua.js:3:4)`);
+    void error.stack;
+    error.message = 'y';
+    capture(error);
+  }],
+  ['the same in the cause', () => {
+    const cause = new Error(`x\n    at ${MARKER} (https://a/_next/static/chunks/0d3krgq0humua.js:3:4)`);
+    void cause.stack;
+    cause.message = '';
+    capture(new Error('outer', { cause }));
+  }],
   ['a thrown string', () => capture(MARKER)],
   ['a thrown object', () => capture({ memberName: MARKER })],
   ['the page path', () => { window.history.replaceState(null, '', `/doctors/${MARKER}`); boom(); }],
@@ -169,7 +185,7 @@ describe('what a report does carry', () => {
       window.history.replaceState(null, '', '/doctors/juan-cruz?q=x');
       await fetch('https://api.test/appointments', { method: 'POST' });
       const error = Object.assign(new TypeError('boom'), { digest: '123456' });
-      error.stack = 'TypeError: boom\n    at submit (https://site.test/_next/static/chunks/app.js?v=1:2:30)';
+      error.stack = 'TypeError: boom\n    at submit (https://site.test/_next/static/chunks/0d3krgq0humua.js?v=1:2:30)';
       capture(error);
     });
 
@@ -187,9 +203,45 @@ describe('what a report does carry', () => {
     });
     expect(event.exception.values[0]).toMatchObject({
       type: 'TypeError',
-      stacktrace: { frames: [{ filename: 'app:///_next/static/chunks/app.js', function: 'submit', lineno: 2, colno: 30 }] },
+      stacktrace: { frames: [{ filename: 'app:///_next/static/chunks/0d3krgq0humua.js', function: 'submit', lineno: 2, colno: 30 }] },
     });
     expect(event.exception.values[0]).not.toHaveProperty('value');
+  });
+});
+
+// The shapes of the names in a production build and in the development server (copied from `.next`).
+describe('which frames are kept', () => {
+  const kept = (filename: string, lineno: number | null = 2, colno: number | null = 30, value = 'boom') =>
+    (safeEvent({ exception: { values: [{ type: 'Error', value, stacktrace: { frames: [{ filename, function: 'f', lineno, colno }] } }] } }, 'browser') as any) // eslint-disable-line @typescript-eslint/no-explicit-any
+      .exception.values[0].stacktrace.frames.length === 1;
+
+  it.each([
+    'https://site.test/_next/static/chunks/176-9e_0iwe4-.js',
+    'https://site.test/_next/static/chunks/turbopack-2u1d16houkiyo.js',
+    'https://site.test/_next/static/chunks/src_lib_session_0u4t5q7ko86w5._.js',
+    '/srv/web/.next/server/chunks/ssr/[root-of-the-server]__1cakrdskje-do._.js',
+    '/srv/web/.next/server/chunks/ssr/src_app_clinics_[id]_page_tsx_1ndaeq1iyib3b._.js',
+    '/srv/web/node_modules/.pnpm/next@16.4.6_@babel+core@7.29.13/node_modules/next/dist/compiled/next-server/app-page-turbo.runtime.prod.js',
+    'node:internal/process/task_queues',
+  ])('%s', (filename) => expect(kept(filename)).toBe(true));
+
+  it.each([
+    'https://site.test/_next/ZZTYPED.js',
+    'https://site.test/_next/static/chunks/ZZTYPED.js',
+    'https://site.test/_next/static/ZZTYPED/0d3krgq0humua.js',
+    'https://site.test/_next/static/chunks/zztyped.js',
+    '/srv/web/.next/server/ZZ TYPED.js',
+    '/srv/web/node_modules/next/ZZTYPED',
+    'https://site.test/doctors/juan',
+  ])('not %s', (filename) => expect(kept(filename)).toBe(false));
+
+  it('needs a position, and one the message does not mention', () => {
+    const file = 'https://site.test/_next/static/chunks/0d3krgq0humua.js';
+    expect(kept(file, null, 30)).toBe(false);
+    expect(kept(file, 2, null)).toBe(false);
+    expect(kept(file, 2, 30, 'at x (y:2:30)')).toBe(false);
+    expect(kept(file, 2, 30, 'at x (y:002:030)')).toBe(false);
+    expect(kept(file, 2, 30, 'at x (y:3:30)')).toBe(true);
   });
 });
 

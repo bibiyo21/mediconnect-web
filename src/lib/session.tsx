@@ -14,7 +14,7 @@ export type SessionStatus = 'loading' | 'signedOut' | 'signedIn' | 'unavailable'
 
 export const SESSION_ENDED = 'Your session ended. Please sign in again.';
 /** Why an account that was signed in is at the sign-in page: the API answered MFA_REQUIRED. */
-export const TWO_STEP_NEEDED = 'This account now needs two-step sign-in. If it is not set up yet, set it up in the clinic console; ask your administrator. Then sign in again.';
+export const TWO_STEP_NEEDED = 'This account now needs two-step sign-in. Sign in again: we will ask for your code, or show you where to set it up.';
 export const SIGNED_OUT = 'You have signed out.';
 export const SIGNED_OUT_BROWSER = 'You are signed out of this browser.';
 /** Time limit for a session check, a sign-out and other requests a person waits on. */

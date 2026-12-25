@@ -9,10 +9,10 @@ import { expect, test, type Page } from '@playwright/test';
 const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
 const account = { id: 'u-a', email: 'juan.testpatient@example.test', mobile_masked: null, email_verified: true, mobile_verified: false, status: 'ACTIVE', locale: 'en', roles: ['PATIENT'], profile: { first_name: 'Juan', middle_name: null, last_name: 'Testpatient' } };
 const invitation = { id: 'inv-1', clinic: { id: 'c-1', name: 'Santos Clinic' }, location: null, member_role: 'CLINIC_MANAGER', status: 'PENDING', invited_at: '2026-12-20T02:00:00Z', expires_at: '2027-01-03T02:00:00Z' };
-const REASON = 'This account now needs two-step sign-in. If it is not set up yet, set it up in the clinic console; ask your administrator. Then sign in again.';
+const REASON = 'This account now needs two-step sign-in. Sign in again: we will ask for your code, or show you where to set it up.';
 
 async function mockApi(page: Page) {
-  const state = { session: 'full' as 'full' | 'limited' | 'none', sent: [] as string[] };
+  const state = { session: 'full' as 'full' | 'limited' | 'none', enrolled: false, sent: [] as string[] };
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
   await page.route(/\/api\/v1\/(auth|notifications|me)\b/, async (route) => {
@@ -21,6 +21,8 @@ async function mockApi(page: Page) {
     const ok = (data: unknown, meta: object = {}) => route.fulfill({ status: 200, headers, json: { success: true, data, meta, message: null } });
     const no = (code: string, message: string) => route.fulfill({ status: 401, headers, json: { success: false, message, errors: {}, code } });
     if (path === '/auth/login') {
+      // An account that already has two-step sign-in is asked for its code; no session is opened yet.
+      if (state.enrolled) return ok({ mfa_required: true, mfa_challenge_id: 'ch-1', mfa_challenge_expires_at: '2027-01-03T02:00:00Z' });
       state.session = 'limited';
       return ok({ device_id: 'd1', mfa: { setup_required: true, setup_url: 'https://console.example.test/two-step' } });
     }
@@ -45,10 +47,14 @@ async function checkPage(page: Page) {
   expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 }
 
-async function signInAgain(page: Page) {
+async function sendPassword(page: Page) {
   await page.getByLabel('Email or mobile number').fill(account.email);
   await page.getByLabel('Password').fill('synthetic-password');
   await page.getByLabel('Password').press('Enter');
+}
+
+async function signInAgain(page: Page) {
+  await sendPassword(page);
   await expect(page.getByText(/This account needs two-step sign-in set up first\./)).toBeVisible();
   await expect(page.getByRole('link', { name: 'https://console.example.test/two-step' })).toBeVisible();
 }
@@ -89,6 +95,18 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.goto('/account/clinic-invitations');
       await expect(page).toHaveURL(/\/sign-in\?next=%2Faccount%2Fclinic-invitations$/);
       await expect(page.getByText(REASON)).toBeVisible();
+      await checkPage(page);
+    });
+
+    test('an account that has two-step sign-in is asked for its code, as the reason says', async ({ page }) => {
+      const state = await mockApi(page);
+      state.session = 'limited';
+      state.enrolled = true;
+      await page.goto('/sign-in');
+      await expect(page.getByText(REASON)).toBeVisible();
+      await sendPassword(page);
+      await expect(page.getByRole('heading', { name: 'Two-step sign-in' })).toBeVisible();
+      await expect(page.getByLabel('Code')).toBeFocused();
       await checkPage(page);
     });
   });

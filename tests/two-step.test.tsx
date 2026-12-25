@@ -41,6 +41,10 @@ describe('why a session that owes two-step sign-in is at the sign-in page', () =
     expect(replace).toHaveBeenCalledWith('/sign-in?next=%2Faccount%2Ffamily');
   });
 
+  it('tells an account with or without two-step sign-in what signing in will do (B-2)', () => {
+    expect(TWO_STEP_NEEDED).toBe('This account now needs two-step sign-in. Sign in again: we will ask for your code, or show you where to set it up.');
+  });
+
   it('says so after a reload too, on the sign-in page', async () => {
     refusal = owes;
     await act(async () => { render(<SessionProvider><SignInForm /></SessionProvider>); });

@@ -1,7 +1,7 @@
 /** Booking and appointment helpers (W2, backend 6.1). The server decides fees, states and allowed actions. */
 import type { components } from '@mediconnect/api-types';
 import { useState } from 'react';
-import { ApiError, post, type PostData } from './api';
+import { ApiError, post, serverNow, type PostData } from './api';
 
 export type Appointment = components['schemas']['AppointmentResource'];
 export type AppointmentDetail = components['schemas']['AppointmentDetailResource'];
@@ -44,7 +44,7 @@ export const formatDate = (iso: string, timeZone = 'Asia/Manila') => inZone(iso,
 export const formatWhen = (iso: string, timeZone = 'Asia/Manila') => `${formatDate(iso, timeZone)}, ${formatTime(iso, timeZone)} (${zoneName(timeZone)})`;
 
 /** What an unpaid booking really is. Shown after booking and on the appointment page. Never promise that paying will work: no real provider is live yet (D-05). */
-export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, now: Date = new Date()): string {
+export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, now: Date = serverNow()): string {
   const base = 'You do not have a visit yet: this is not confirmed until your payment is.';
   const next = 'If you cannot pay online, contact the clinic.';
   if (!holdExpiresAt) return `${base} ${next}`;
@@ -55,7 +55,7 @@ export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, n
 }
 
 /** The free-cancel rule that would apply after accepting a proposed time (D-22b). Says nothing about money returned. */
-export function freeCancelAfterAccept(until: string, timeZone?: string, now: Date = new Date()): string {
+export function freeCancelAfterAccept(until: string, timeZone?: string, now: Date = serverNow()): string {
   const at = formatWhen(until, timeZone);
   return Date.parse(until) > now.getTime()
     ? `If you accept, free cancellation applies until ${at}.`
@@ -84,7 +84,7 @@ export function moneyLines(a: Money & Pick<Appointment, 'status'>): [string, str
 export const paysAtClinic = (a: Money) => a.due_at_clinic !== undefined && a.paid_online === undefined;
 
 /** The wait for the clinic's answer, or null when the visit is not waiting. */
-export function waitingNote(a: Pick<Appointment, 'status' | 'confirm_by' | 'timezone'>, now: Date = new Date()): string | null {
+export function waitingNote(a: Pick<Appointment, 'status' | 'confirm_by' | 'timezone'>, now: Date = serverNow()): string | null {
   if (a.status !== 'PENDING_CONFIRMATION') return null;
   const base = 'Your visit is not confirmed yet.';
   if (!a.confirm_by) return `${base} The clinic has not answered.`;

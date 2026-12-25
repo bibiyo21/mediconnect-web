@@ -110,6 +110,12 @@ export function stopWrites(): void {
   setSessionCheck({ account: () => null, confirm: (write) => (write ? Promise.reject(notConfirmed()) : undefined), changed: () => {} });
 }
 
+/** How far the server's clock is ahead of this device's, from the last answer that carried its `Date`. */
+let skew = 0;
+export const clockSkew = () => skew;
+/** Deadlines are the server's, so they are judged by its clock: a device clock can be hours wrong. */
+export const serverNow = () => new Date(Date.now() + skew);
+
 type Envelope<T> = { data?: T; meta?: { next_cursor?: string | null; unread_count?: number; last_page?: number }; message?: string; errors?: Record<string, string[]>; code?: string; reason_code?: string };
 
 /** Returns the envelope; throws ApiError for any refusal. Network failures reject as they are. */
@@ -147,6 +153,8 @@ async function request<T>(url: string, init: RequestInit, { onSend, anySession }
     }
     onSend?.();
     response = await fetch(url, { ...init, headers, signal: controller.signal, credentials: 'include', cache: 'no-store' });
+    const at = Date.parse(response.headers.get('Date') ?? '');
+    if (!Number.isNaN(at)) skew = at - Date.now();
     body = (await response.json().catch((error) => {
       // Cut off by a time limit or a sign-in change is not an empty answer.
       if (controller.signal.aborted) throw error;

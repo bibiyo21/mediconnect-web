@@ -3,7 +3,7 @@
  * works out money.
  */
 import type { components } from '@mediconnect/api-types';
-import { ApiError, get } from './api';
+import { ApiError, get, serverNow } from './api';
 import { formatFee, formatWhen } from './appointments';
 import { REQUEST_TIMEOUT_MS } from './session';
 
@@ -43,7 +43,7 @@ export function optionLabel(option: PaymentOption): string {
 }
 
 /** The cancellation rule in plain words. No money is worked out: the time and the hours are the server's. */
-export function freeCancelText({ free_cancel_until: until }: Terms['cancellation'], timeZone: string, now: Date = new Date()): string {
+export function freeCancelText({ free_cancel_until: until }: Terms['cancellation'], timeZone: string, now: Date = serverNow()): string {
   return Date.parse(until) > now.getTime()
     ? `You can cancel for free until ${formatWhen(until, timeZone)}. If you paid online, cancelling before then sends a refund request, which staff must approve. After that, no refund request is sent.`
     : `Free cancellation for this time ended on ${formatWhen(until, timeZone)}. If you cancel, no refund request is sent.`;

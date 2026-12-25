@@ -11,10 +11,10 @@ import { BookingTerms } from '@/components/patient/BookingTerms';
 import { ExistingVisits } from '@/components/patient/ExistingVisits';
 import { HmoChoice } from '@/components/patient/HmoChoice';
 import { SlotPicker } from '@/components/patient/SlotPicker';
-import { MoneyLines, WaitingNotice } from '@/components/patient/VisitMoney';
+import { MoneyLines, UnpaidNotice, WaitingNotice } from '@/components/patient/VisitMoney';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, del, get, post, userMessage } from '@/lib/api';
-import { formatFee, formatWhen, HOLD_ENDED, inDoubt, STATUS_LABELS, UNKNOWN_HOLD, unpaidMessage, useHoldRequest, useIdempotencyKey, type Appointment, type Dependent, type Hold } from '@/lib/appointments';
+import { formatFee, formatWhen, HOLD_ENDED, inDoubt, STATUS_LABELS, UNKNOWN_HOLD, useHoldRequest, useIdempotencyKey, type Appointment, type Dependent, type Hold } from '@/lib/appointments';
 import { COVERAGE_PENDING, NOT_ON_REGISTER } from '@/lib/hmo';
 import { NEXT_OPEN_DAYS, nextOpenWindow, openSlots, type AvailabilitySlot } from '@/lib/availability';
 import { signInHref, withNext } from '@/lib/next';
@@ -307,7 +307,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
       <section className="detail-section wrap" aria-labelledby="result">
         <h2 id="result" ref={stepHeading} tabIndex={-1}>{confirmed ? 'Appointment confirmed' : STATUS_LABELS[booked.status]}</h2>
         {message ? <Notice>{message}</Notice> : null}
-        {unpaid ? <p className="notice notice--warning" role="status">{unpaidMessage(booked.hold_expires_at, booked.timezone)}</p> : null}
+        {unpaid ? <UnpaidNotice visit={booked} role="status" /> : null}
         <dl className="facts">
           <dt>Reference</dt><dd>{booked.reference_code}</dd>
           <dt>Status</dt><dd>{STATUS_LABELS[booked.status]}</dd>

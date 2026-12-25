@@ -6,6 +6,7 @@ import { Button, Notice } from '@/components/ui';
 import { ApiError, getPage, userMessage } from '@/lib/api';
 import { formatWhen, moneyLines, statusLabel, waitingNote, type Appointment } from '@/lib/appointments';
 import { useSession } from '@/lib/session';
+import { useNow } from '@/lib/useNow';
 
 type View = 'upcoming' | 'earlier';
 type State = { items: Appointment[]; next: string | null; loading: boolean; error: string | null };
@@ -43,6 +44,8 @@ export function AppointmentList() {
     void load(view);
   }, [view, load]);
 
+  const now = useNow(state.items.map((a) => a.confirm_by));
+
   return (
     <>
       <h1>My appointments</h1>
@@ -69,7 +72,7 @@ export function AppointmentList() {
           <li key={a.id} className="directory-card">
             <h2><Link href={`/account/appointments/${a.id}`}>{formatWhen(a.starts_at, a.timezone)}</Link></h2>
             <p><strong>{statusLabel(a)}</strong></p>
-            {waitingNote(a) ? <p>{waitingNote(a)}</p> : null}
+            {waitingNote(a, now) ? <p>{waitingNote(a, now)}</p> : null}
             {moneyLines(a).map(([label, value]) => <p key={label}>{label}: {value}</p>)}
             {a.has_open_reschedule_proposal ? <p className="notice notice--warning" role="note">The clinic or doctor proposed a new time. This appointment has not moved. Open it to answer.</p> : null}
             <p>{a.doctor.display_name} · {a.service.name}</p>

@@ -33,7 +33,7 @@ const terms = (over: Partial<Terms> = {}): Terms => ({
   cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: '2027-01-04T01:00:00Z' }, hold_expires_at: holdEnds, ...over,
 });
 
-type Reply = [number, object] | 'network' | 'hang' | Promise<[number, object]>;
+type Reply = [number, object, Record<string, string>?] | 'network' | 'hang' | Promise<[number, object]>;
 const ok = <T = never,>(data: NoInfer<T>, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
 const refuse = (status: number, code: string, message: string, reason_code?: string, errors: Record<string, string[]> = {}): Reply => [status, { success: false, code, message, errors, reason_code }];
 
@@ -64,7 +64,7 @@ beforeEach(() => {
     const reply = await (queue.length > 1 ? queue.shift()! : queue[0]);
     if (reply === 'network') throw new TypeError('offline');
     if (reply === 'hang') return new Promise<Response>(() => {});
-    return Response.json(reply[1], { status: reply[0] });
+    return Response.json(reply[1], { status: reply[0], headers: reply[2] });
   }));
 });
 afterEach(() => {
@@ -613,5 +613,57 @@ describe('one wording with the phone app', () => {
     routes[TERMS] = [ok<Terms>(terms({ payment_options: [allOnline], cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: '2026-01-04T01:00:00Z' } }))];
     await review();
     await screen.findByText(/^Free cancellation for this time ended on .*Jan 4, 2026.*\. If you cancel, no refund request is sent\.$/);
+  });
+});
+
+// N-5 (check-fees26): a deadline passes on an open page, and the server's clock decides when.
+describe('deadline texts on an open page', () => {
+  // Last in this file: a Date header sets the server's clock for every later test.
+  const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+  /** The answer of a server whose clock is `ahead` of this device's. */
+  const served = (detail: Partial<Detail>, ahead = 0): Reply => [200, { success: true, data: anAppointment({ fee: php(0), ...detail }), meta: {}, message: null }, { Date: new Date(Date.now() + ahead).toUTCString() }];
+  const show = async (reply: Reply) => {
+    routes['GET /appointments/a1'] = [reply];
+    render(<SessionProvider><AppointmentView id="a1" /></SessionProvider>);
+    await screen.findByRole('heading', { name: 'Appointment MCTEST2345' });
+  };
+
+  it('changes the clinic’s deadline text when the deadline passes', async () => {
+    await show(served({ status: 'PENDING_CONFIRMATION', confirm_by: at(2500) }));
+    expect(page()).toContain('The clinic has until');
+    await waitFor(() => expect(page()).toContain('The clinic had until'), { timeout: 5000 });
+  });
+
+  it('changes it in the list too', async () => {
+    routes['GET /appointments'] = [ok<Data<'/appointments'>>([anAppointment({ status: 'PENDING_CONFIRMATION', confirm_by: at(2500) })])];
+    render(<SessionProvider><AppointmentList /></SessionProvider>);
+    await screen.findByText(/The clinic has until/);
+    await screen.findByText(/The clinic had until/, undefined, { timeout: 5000 });
+  });
+
+  it('changes the reservation text when the reservation ends', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await show(served({ status: 'PENDING_PAYMENT', hold_expires_at: at(2500) }));
+    expect(page()).toContain('The time is reserved until');
+    await waitFor(() => expect(page()).toContain('The reservation ended at'), { timeout: 5000 });
+  });
+
+  it('keeps an open request open on a device whose clock is two hours fast', async () => {
+    await show(served({ status: 'PENDING_CONFIRMATION', confirm_by: at(-3600_000) }, -7200_000));
+    expect(page()).toContain('The clinic has until');
+    expect(page()).not.toContain('You do not have a visit');
+  });
+
+  it('still offers payment on a device whose clock is two hours fast', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await show(served({ status: 'PENDING_PAYMENT', hold_expires_at: at(-3600_000), fee: php(100000), allowed_actions: ['pay'] }, -7200_000));
+    await screen.findByText(/To confirm this appointment, pay/);
+    expect(page()).toContain('The time is reserved until');
+    expect(page()).not.toContain('The reservation ended');
+  });
+
+  it('says that a request ended on a device whose clock is two hours slow', async () => {
+    await show(served({ status: 'PENDING_CONFIRMATION', confirm_by: at(3600_000) }, 7200_000));
+    expect(page()).toContain('The clinic had until');
   });
 });

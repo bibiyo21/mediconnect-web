@@ -140,7 +140,7 @@ describe('waiting behind the cover (m-3, m-7)', () => {
   it('does not take an answer cut off half way for an empty one', async () => {
     await mount();
     const controller = new AbortController();
-    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: () => { controller.abort(); return Promise.reject(new DOMException('cut', 'AbortError')); } }));
+    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, headers: new Headers(), json: () => { controller.abort(); return Promise.reject(new DOMException('cut', 'AbortError')); } }));
     await expect(get('/patients/me', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
   });
 });

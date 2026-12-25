@@ -7,10 +7,10 @@ import { CoveragePanel } from '@/components/patient/CoveragePanel';
 import { MoveAppointment } from '@/components/patient/MoveAppointment';
 import { PaymentPanel } from '@/components/patient/PaymentPanel';
 import { RescheduleProposal } from '@/components/patient/RescheduleProposal';
-import { MoneyLines, WaitingNotice } from '@/components/patient/VisitMoney';
+import { MoneyLines, UnpaidNotice, WaitingNotice } from '@/components/patient/VisitMoney';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
-import { cancellationOutcome, formatDate, formatFee, formatWhen, inDoubt, showsNothingPaid, statusLabel, unanswered, unpaidMessage, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
+import { cancellationOutcome, formatDate, formatFee, formatWhen, inDoubt, showsNothingPaid, statusLabel, unanswered, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
 type Reason = components['schemas']['CancelAppointmentRequest']['reason'];
@@ -172,7 +172,7 @@ export function AppointmentView({ id }: { id: string }) {
       <p><Link href="/account/appointments">← My appointments</Link></p>
       <h1 ref={heading} tabIndex={-1}>Appointment {a.reference_code}</h1>
       {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
-      {a.status === 'PENDING_PAYMENT' ? <p className="notice notice--warning" role="note">{unpaidMessage(a.hold_expires_at, a.timezone)}</p> : null}
+      {a.status === 'PENDING_PAYMENT' ? <UnpaidNotice visit={a} role="note" /> : null}
       <WaitingNotice visit={a} />
       {statusLabel(a) === 'Declined by the clinic' || unanswered(a) ? (
         <p className="notice notice--warning" role="note">

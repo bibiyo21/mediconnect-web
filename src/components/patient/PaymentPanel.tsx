@@ -10,6 +10,7 @@ import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
 import { formatFee, formatWhen, inDoubt, paysAtClinic, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
+import { useNow } from '@/lib/useNow';
 
 type Method = Payment['method'];
 
@@ -36,7 +37,7 @@ function safeLink(next: Payment['next_action']): string | null {
   }
 }
 
-const holdEnded = (iso: string | null) => iso !== null && Date.parse(iso) <= Date.now();
+const holdEnded = (iso: string | null, now: Date) => iso !== null && Date.parse(iso) <= now.getTime();
 
 function refundText({ status, amount }: NonNullable<Payment['refund']>): string {
   const money = formatFee(amount);
@@ -240,6 +241,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   };
 
   const unpaid = a.status === 'PENDING_PAYMENT';
+  const now = useNow([a.hold_expires_at]);
   // Nothing to say: no payment was ever started and none can be started now.
   if (payment === 'hidden' || (payment === 'none' && !unpaid && a.status !== 'EXPIRED')) return null;
   // To be paid at the clinic: no reserved time ran out unpaid. A payment that does exist is still shown.
@@ -257,10 +259,10 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   const refused = !unsure && canPay && !link && unpaid && !!current?.next_action?.url && current.next_action.type !== 'NONE';
   const reviewing = !!current?.under_review;
   // Whether a new payment can follow this one is the server's answer (can_start_payment), never worked out from its status.
-  const canStart = !reviewing && canPay && unpaid && !holdEnded(a.hold_expires_at) && (payment === 'none' || current?.can_start_payment === true);
+  const canStart = !reviewing && canPay && unpaid && !holdEnded(a.hold_expires_at, now) && (payment === 'none' || current?.can_start_payment === true);
   // No payment is open and the server does not offer one: say so plainly, with no payment control.
-  const unavailable = !reviewing && unpaid && !canPay && !open && (payment === 'none' || current !== null) && !holdEnded(a.hold_expires_at);
-  const bookAgain = (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at))) && (current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status) || goingBack(current));
+  const unavailable = !reviewing && unpaid && !canPay && !open && (payment === 'none' || current !== null) && !holdEnded(a.hold_expires_at, now);
+  const bookAgain = (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at, now))) && (current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status) || goingBack(current));
 
   return (
     <section className="booking" aria-labelledby="payment-heading">

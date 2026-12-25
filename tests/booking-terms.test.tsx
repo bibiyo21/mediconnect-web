@@ -33,7 +33,7 @@ const terms = (over: Partial<Terms> = {}): Terms => ({
   cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: '2027-01-04T01:00:00Z' }, hold_expires_at: holdEnds, ...over,
 });
 
-type Reply = [number, object] | 'network' | 'hang';
+type Reply = [number, object] | 'network' | 'hang' | Promise<[number, object]>;
 const ok = <T = never,>(data: NoInfer<T>, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
 const refuse = (status: number, code: string, message: string, reason_code?: string, errors: Record<string, string[]> = {}): Reply => [status, { success: false, code, message, errors, reason_code }];
 
@@ -59,7 +59,7 @@ beforeEach(() => {
     const route = `${init.method ?? 'GET'} ${path}`;
     calls.push({ route, query: search, key: (init.headers as Record<string, string>)?.['Idempotency-Key'], body: init.body ? JSON.parse(String(init.body)) : undefined });
     const queue = routes[route] ?? [refuse(404, 'NOT_FOUND', 'Not found.')];
-    const reply = queue.length > 1 ? queue.shift()! : queue[0];
+    const reply = await (queue.length > 1 ? queue.shift()! : queue[0]);
     if (reply === 'network') throw new TypeError('offline');
     if (reply === 'hang') return new Promise<Response>(() => {});
     return Response.json(reply[1], { status: reply[0] });
@@ -381,5 +381,66 @@ describe('a visit', () => {
     routes['GET /appointments/a1'] = [ok<Detail>(anAppointment({ status: 'CONFIRMED' }))];
     render(<SessionProvider><PaymentReturn /></SessionProvider>);
     await screen.findByText('₱800.00 is to be paid at the clinic.');
+  });
+});
+
+// W-1 (qa-fees26): the held time, service, place and person travel with the hold.
+describe('while a time is being held', () => {
+  const later = new Date(Date.parse(inTwoDays) + 3600_000).toISOString();
+  const other: Schema<'AvailabilitySlotResource'> = { ...slot, slot_id: 'slot-b', starts_at: later, ends_at: later, doctor_service_id: 'sv2', service_name: 'Follow up', clinic_location_id: 'l2' };
+  const child = { id: 'dep1', first_name: 'Mia', middle_name: null, last_name: 'Testpatient', date_of_birth: null, sex: null, relationship: 'CHILD' as const, authorized_at: null };
+  const gate = (reply: Reply) => {
+    let open = () => {};
+    const waiting = new Promise<[number, object]>((resolve) => { open = () => resolve(reply as [number, object]); });
+    return { waiting, open };
+  };
+  const two = () => render(<SessionProvider><BookingFlow doctorId={DOCTOR} doctorName="Dr. Test"
+    services={[{ id: 'sv1', name: 'Consultation', minutes: 20, fee: '₱1,000.00' }, { id: 'sv2', name: 'Follow up', minutes: 10, fee: '₱500.00' }]}
+    locations={[{ id: 'l1', label: 'Test Clinic' }, { id: 'l2', label: 'Other Clinic' }]} /></SessionProvider>);
+
+  beforeEach(() => {
+    routes[`GET /doctors/${DOCTOR}/availability`] = [ok<Data<'/doctors/{doctorId}/availability'>>([slot, other])];
+    routes['GET /patients/me/dependents'] = [ok<Data<'/patients/me/dependents'>>([child])];
+  });
+
+  it.each([
+    ['switched on', 'the hold', 'POST /availability/holds'],
+    ['switched on', 'the terms', TERMS],
+    ['switched off', 'the hold', 'POST /availability/holds'],
+    ['switched off', 'the terms', TERMS],
+  ])('%s, %s slow: another time or person cannot get onto the check screen, also by keyboard', async (state, _, route) => {
+    const off = state === 'switched off';
+    if (off) routes[TERMS] = [refuse(404, 'NOT_FOUND', 'Not found.')];
+    const slow = gate(routes[route][0]);
+    routes[route] = [slow.waiting];
+    routes['POST /appointments'] = [booked()];
+    two();
+    const person = (await screen.findByLabelText('Who is the visit for?')) as HTMLSelectElement;
+    await screen.findByRole('option', { name: 'Mia Testpatient' });
+    await press('Hold this time');
+    await waitFor(() => expect(sent(route)).toHaveLength(1));
+
+    const times = screen.getAllByRole('button', { name: /^\d{1,2}:\d{2}/ }) as HTMLButtonElement[];
+    const date = screen.getByLabelText('Date') as HTMLSelectElement;
+    for (const control of [person, date, ...times]) {
+      expect(control.disabled).toBe(true);
+      control.focus();
+      expect(document.activeElement).not.toBe(control);
+    }
+    // Forced anyway, as a late event would be: what was held still decides.
+    fireEvent.click(times[1]);
+    fireEvent.change(person, { target: { value: 'dep1' } });
+    slow.open();
+
+    await screen.findByRole('heading', { name: 'Check and book' });
+    expect(page()).toContain('PatientMyself');
+    expect(page()).toContain('ServiceConsultation, 20 min');
+    expect(page()).toContain('WhereTest Clinic');
+    expect(page()).not.toMatch(/PatientMia|Follow up|Other Clinic/);
+    expect(sent('POST /availability/holds')[0].body).toEqual({ slot_id: SLOT });
+    if (!off) await pick(/Pay (all|everything) online/);
+    await press('Reserve this time');
+    await screen.findByRole('heading', { name: 'Appointment confirmed' });
+    expect(sent('POST /appointments')[0].body).toMatchObject({ reservation_id: 'r1' });
   });
 });

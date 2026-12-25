@@ -21,8 +21,8 @@ const terms = (over: Partial<Schema<'HoldTermsResource'>> = {}): Schema<'HoldTer
   cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: startsAt }, ...over,
 });
 
-async function mockApi(page: Page, options: { changed?: boolean; visit?: Partial<Data<'/appointments/{id}'>> } = {}) {
-  const state = { bodies: [] as unknown[], reads: 0 };
+async function mockApi(page: Page, options: { changed?: boolean; visit?: Partial<Data<'/appointments/{id}'>>; holdGate?: Promise<void> } = {}) {
+  const state = { bodies: [] as unknown[], holds: [] as unknown[], reads: 0 };
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
   await page.route(/:3999\/api\/v1\//, async (route) => {
@@ -41,8 +41,10 @@ async function mockApi(page: Page, options: { changed?: boolean; visit?: Partial
       case 'GET /appointments':
         return ok<Data<'/appointments'>>([]);
       case 'GET /patients/me/dependents':
-        return ok<Data<'/patients/me/dependents'>>([]);
+        return ok<Data<'/patients/me/dependents'>>(options.holdGate ? [{ id: 'dep1', first_name: 'Mia', middle_name: null, last_name: 'Testpatient', date_of_birth: null, sex: null, relationship: 'CHILD', authorized_at: null }] : []);
       case 'POST /availability/holds':
+        state.holds.push(request.postDataJSON());
+        await options.holdGate;
         return ok<Data<'/availability/holds', 'post'>>({ reservation_id: 'r1', slot_id: SLOT, starts_at: startsAt, ends_at: slot.ends_at, expires_at: new Date(Date.now() + 600_000).toISOString() }, 201);
       case 'GET /availability/holds/r1/terms':
         return ok<Schema<'HoldTermsResource'>>(options.changed && state.reads++ > 0 ? terms({ terms_hash: 'hash-2', consultation_fee: php(120000), total_due: php(120000) }) : terms());
@@ -112,4 +114,25 @@ test('a declined visit says so, without a payment or a refund', async ({ page })
   await expect(page.getByText('The clinic declined this booking request.', { exact: false })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/refund/i)).toHaveCount(0);
   await checkPage(page);
+});
+
+test('the person and time stay locked while a slow hold is asked for, and the check screen shows what was held', async ({ page }) => {
+  let release = () => {};
+  const api = await mockApi(page, { holdGate: new Promise<void>((resolve) => { release = resolve; }) });
+  await page.goto(`/book/${DOCTOR}?slot=${SLOT}`);
+  const person = page.getByLabel('Who is the visit for?');
+  await expect(person.locator('option')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Hold this time' }).press('Enter');
+  await expect(page.getByRole('button', { name: 'Holding…' })).toBeVisible();
+  await expect(person).toBeDisabled();
+  await expect(page.getByLabel('Date')).toBeDisabled();
+  await expect(page.locator('button.slot').first()).toBeDisabled();
+  // A keyboard user cannot get to the choices.
+  await person.focus();
+  await expect(person).not.toBeFocused();
+  await checkPage(page);
+  release();
+  await expect(page.getByRole('heading', { name: 'Check and book' })).toBeFocused();
+  await expect(page.locator('dt:text-is("Patient") + dd')).toHaveText('Myself');
+  expect(api.holds).toEqual([{ slot_id: SLOT }]);
 });

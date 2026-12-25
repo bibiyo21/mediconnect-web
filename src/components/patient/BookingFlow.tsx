@@ -28,6 +28,9 @@ type Props = { doctorId: string; doctorName: string; services: Service[]; locati
 /** The terms of the held time for one way of paying. `data` null: the server has none, so booking is as before. */
 type TermsState = { payer: 'SELF_PAY' | 'HMO' } & ({ data: Terms | null } | { error: string } | { loading: true });
 
+/** What was held, as it was when the hold was asked for. The check screen reads only this, never the choices. */
+type Held = Hold & { slot: AvailabilitySlot; patientId: string; patientName: string };
+
 const CHECK_MINE = 'Check My appointments before booking again.';
 const unknownBooking = (button: string) => `We do not know whether your booking was made. Press "${button}" again (it will not book twice), or check My appointments.`;
 
@@ -47,7 +50,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const [date, setDate] = useState('');
   const [dependents, setDependents] = useState<Dependent[] | 'error'>([]);
   const [patientId, setPatientId] = useState('');
-  const [hold, setHold] = useState<Hold | null>(null);
+  const [hold, setHold] = useState<Held | null>(null);
   const [payer, setPayer] = useState<'SELF_PAY' | 'HMO'>('SELF_PAY');
   const [cardId, setCardId] = useState('');
   const [booked, setBooked] = useState<Appointment | null>(null);
@@ -159,7 +162,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   };
 
   /** Reads the terms of the held time. `gone`: the time can no longer be booked, and the patient is back at the times. */
-  const loadTerms = async (held: Hold, who: 'SELF_PAY' | 'HMO'): Promise<Terms | null | undefined | 'gone'> => {
+  const loadTerms = async (held: Held, who: 'SELF_PAY' | 'HMO'): Promise<Terms | null | undefined | 'gone'> => {
     const mine = ++termsTurn.current;
     setTerms({ payer: who, loading: true });
     try {
@@ -183,8 +186,10 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     setBusy(true);
     setMessage(null);
     setReleased(false);
+    const person = Array.isArray(dependents) ? dependents.find((d) => d.id === patientId) : undefined;
+    const chosen = { slot, patientId, patientName: person ? `${person.first_name} ${person.last_name}` : 'Myself' };
     try {
-      const held = await requestHold({ slot_id: slot.slot_id, ...(patientId ? { patient_profile_id: patientId } : {}) });
+      const held: Held = { ...(await requestHold({ slot_id: slot.slot_id, ...(patientId ? { patient_profile_id: patientId } : {}) })), ...chosen };
       // Read before the step is shown, so that nobody can book before the server has said what the terms are.
       if ((await loadTerms(held, 'SELF_PAY')) !== 'gone') setHold(held);
     } catch (error) {
@@ -202,7 +207,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const option = current ? (current.payment_options.length === 1 ? current.payment_options[0] : current.payment_options.find((o) => o.choice === choice)) : undefined;
 
   /** `leaving`: the patient wants another time while an earlier booking request is unanswered. */
-  const book = async (held: Hold, button: string, leaving = false) => {
+  const book = async (held: Held, button: string, leaving = false) => {
     if (!off && !current) return;
     if (current && current.payment_options.length > 1 && !option) return setChoiceMissing(true);
     setBusy(true);
@@ -253,7 +258,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
    * Leaving while a booking is unanswered. Releasing first means a request that never arrived cannot book later.
    * Only a 422 (the hold is already a booking) sends the request again, with the same key, to show that booking.
    */
-  const abandon = async (held: Hold, button: string) => {
+  const abandon = async (held: Held, button: string) => {
     setBusy(true);
     setMessage(null);
     try {
@@ -268,7 +273,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     }
   };
 
-  const release = async (held: Hold, timeZone: string) => {
+  const release = async (held: Held, timeZone: string) => {
     setBusy(true);
     setMessage(null);
     try {
@@ -326,9 +331,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     };
   };
 
-  if (hold && slot) {
-    const info = describe(slot);
-    const patient = Array.isArray(dependents) ? dependents.find((d) => d.id === patientId) : undefined;
+  if (hold) {
+    const info = describe(hold.slot);
     const free = info.fee === 'Free';
     const hmo = payer === 'HMO';
     const button = current ? bookLabel(current, option) : !hmo && !free && info.fee ? 'Reserve this time' : 'Book this time';
@@ -340,20 +344,20 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
       <section className="detail-section wrap" aria-labelledby="review">
         <h2 id="review" ref={stepHeading} tabIndex={-1}>Check and book</h2>
         <ExistingVisits doctorId={doctorId} />
-        <p role="status">This time is held until <time dateTime={hold.expires_at}>{formatWhen(hold.expires_at, slot.timezone)}</time>. If the hold ends first, choose a time again.</p>
+        <p role="status">This time is held until <time dateTime={hold.expires_at}>{formatWhen(hold.expires_at, hold.slot.timezone)}</time>. If the hold ends first, choose a time again.</p>
         <dl className="facts">
           <dt>Doctor</dt><dd>{doctorName}</dd>
-          <dt>When</dt><dd>{formatWhen(hold.starts_at, slot.timezone)}</dd>
+          <dt>When</dt><dd>{formatWhen(hold.starts_at, hold.slot.timezone)}</dd>
           <dt>Where</dt><dd>{info.place}</dd>
           <dt>Service</dt><dd>{info.service}</dd>
-          <dt>Patient</dt><dd>{patient ? `${patient.first_name} ${patient.last_name}` : 'Myself'}</dd>
+          <dt>Patient</dt><dd>{hold.patientName}</dd>
           {priced ? null : <><dt>Listed fee</dt><dd>{info.fee ?? 'Not listed'}</dd></>}
         </dl>
         <HmoChoice
           // A different patient has different cards.
-          key={patientId}
-          dependentId={patientId}
-          date={slot.local_date}
+          key={hold.patientId}
+          dependentId={hold.patientId}
+          date={hold.slot.local_date}
           payer={payer}
           cardId={cardId}
           disabled={busy || bookUnknown}
@@ -382,7 +386,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           </>
         ) : null}
         {current && !hmo ? (
-          <BookingTerms terms={current} option={option} timeZone={slot.timezone} disabled={busy || bookUnknown} missing={choiceMissing}
+          <BookingTerms terms={current} option={option} timeZone={hold.slot.timezone} disabled={busy || bookUnknown} missing={choiceMissing}
             onChoose={(c) => { setChoice(c); setChoiceMissing(false); setMessage(null); }} />
         ) : null}
         {!off || free || hmo ? null : (
@@ -393,7 +397,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         {message ? <Notice tone="error">{message}</Notice> : null}
         <div className="actions">
           <Button loading={busy} disabled={(hmo && !cardId) || (!off && !current)} onClick={() => void book(hold, button)}>{busy ? 'Please wait…' : button}</Button>
-          <Button variant="secondary" disabled={busy} onClick={() => void (bookUnknown ? abandon(hold, button) : release(hold, slot.timezone))}>Choose another time</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => void (bookUnknown ? abandon(hold, button) : release(hold, hold.slot.timezone))}>Choose another time</Button>
         </div>
         <p><Link href="/account/appointments">My appointments</Link></p>
       </section>
@@ -421,7 +425,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
       ) : null}
       {Array.isArray(slots) && slotId && !slot && slots.length > 0 ? <p role="status">The time you chose is no longer listed. Please choose another.</p> : null}
 
-      <SlotPicker slots={list} date={date} selected={slot} disabled={holdUnknown} describe={describe}
+      <SlotPicker slots={list} date={date} selected={slot} disabled={busy || holdUnknown} describe={describe}
         onDate={(d) => { setDate(d); choose(null); }} onChoose={choose} />
 
       {slot ? (
@@ -429,7 +433,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           <p role="status">Chosen: {formatWhen(slot.starts_at, slot.timezone)}</p>
           {signedIn ? (
             <>
-              <SelectField label="Who is the visit for?" value={patientId} disabled={holdUnknown} onChange={(e) => setPatientId(e.target.value)}>
+              <SelectField label="Who is the visit for?" value={patientId} disabled={busy || holdUnknown} onChange={(e) => setPatientId(e.target.value)}>
                 <option value="">Myself</option>
                 {Array.isArray(dependents) ? dependents.map((d) => <option key={d.id} value={d.id}>{d.first_name} {d.last_name}</option>) : null}
               </SelectField>

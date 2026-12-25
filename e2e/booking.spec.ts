@@ -351,6 +351,8 @@ test('cancel an open payment by keyboard, after confirming', async ({ page }) =>
   await page.goto(`/account/appointments/${APPOINTMENT}`);
   await page.getByLabel('Payment method').selectOption('GCASH');
   await page.getByRole('button', { name: 'Continue to payment' }).click();
+  // Off until the visit is read again after the start, and press() does not wait for that.
+  await expect(page.getByRole('button', { name: 'Cancel this payment' })).toBeEnabled();
   await page.getByRole('button', { name: 'Cancel this payment' }).press('Enter');
   await expect(page.getByRole('button', { name: 'Yes, cancel the payment' })).toBeFocused();
   await checkPage(page);

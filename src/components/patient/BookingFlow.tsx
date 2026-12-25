@@ -336,7 +336,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     const free = info.fee === 'Free';
     const hmo = payer === 'HMO';
     const button = current ? bookLabel(current, option) : !hmo && !free && info.fee ? 'Reserve this time' : 'Book this time';
-    // The terms give the price of a priced self-pay visit; anything else keeps the listed fee.
+    // The terms give the price: shown under them for a priced self-pay visit, and as the listed fee for an HMO one.
     const priced = !hmo && !!current && current.consultation_fee.amount > 0;
     const termsError = !off && terms?.payer === payer && 'error' in terms ? terms.error : null;
     const reading = !off && !current && !termsError;
@@ -351,7 +351,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           <dt>Where</dt><dd>{info.place}</dd>
           <dt>Service</dt><dd>{info.service}</dd>
           <dt>Patient</dt><dd>{hold.patientName}</dd>
-          {priced ? null : <><dt>Listed fee</dt><dd>{info.fee ?? 'Not listed'}</dd></>}
+          {priced ? null : <><dt>Listed fee</dt><dd>{hmo && current ? formatFee(current.consultation_fee) : (info.fee ?? 'Not listed')}</dd></>}
         </dl>
         <HmoChoice
           // A different patient has different cards.

@@ -465,3 +465,33 @@ describe('the check of a new time', () => {
     expect(page().includes(WARNING)).toBe(warns);
   });
 });
+
+// W-3 (qa-fees26): an HMO visit whose terms changed shows the new fee and lists what changed.
+describe('changed terms of an HMO visit', () => {
+  const card: Card = { id: 'card1', patient_profile_id: 'p1', hmo: { id: 'h1', name: 'Test HMO', listed: true, regulator_not_listed: false }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: 'Juan Testpatient', relationship_to_principal: null, principal_member_id: null, valid_from: null, valid_until: null, expired: false, verification_status: 'UNVERIFIED', coverage_requires_manual_confirmation: true };
+  const hmo = (over: Partial<Terms> = {}) => terms({ payer_type: 'HMO', terms_hash: 'hmo-1', reservation_fee: php(0), payment_options: [], ...over });
+
+  const refused = async (after: Terms) => {
+    routes['GET /patients/me/hmo-memberships'] = [ok<Card[]>([card])];
+    routes[TERMS] = [ok<Terms>(terms()), ok<Terms>(hmo()), ok<Terms>(after)];
+    routes['POST /appointments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'The terms changed.', 'terms_changed')];
+    await review();
+    fireEvent.click(screen.getByRole('radio', { name: 'Use an HMO card' }));
+    fireEvent.change(await screen.findByLabelText('HMO card'), { target: { value: 'card1' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Book this time' })).toHaveProperty('disabled', false));
+    await press('Book this time');
+    return screen.findByRole('alert');
+  };
+
+  it('shows the price of the new terms as the listed fee', async () => {
+    const alert = await refused(hmo({ terms_hash: 'hmo-2', consultation_fee: php(120000), total_due: php(120000) }));
+    expect(alert.textContent).toContain('Consultation fee: was ₱1,000.00, now ₱1,200.00');
+    expect(alert.textContent).not.toContain('Total for this visit');
+    expect(page()).toContain('Listed fee₱1,200.00');
+  });
+
+  it('lists a rule that changed without a price', async () => {
+    const alert = await refused(hmo({ terms_hash: 'hmo-2', approval_mode: 'MANUAL' }));
+    expect(alert.textContent).toContain('approve');
+  });
+});

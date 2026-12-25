@@ -51,10 +51,11 @@ export function termsChanges(before: Terms, after: Terms): string[] {
     if (was.amount !== now.amount) out.push(`${name}: was ${formatFee(was)}, now ${formatFee(now)}`);
   };
   money('Consultation fee', before.consultation_fee, after.consultation_fee);
-  // An HMO visit shows no amounts beyond the listed fee.
-  if (after.payer_type === 'HMO') return out;
-  money('Reservation fee', before.reservation_fee, after.reservation_fee);
-  money('Total for this visit', before.total_due, after.total_due);
+  // An HMO visit shows no amounts beyond the listed fee; its rules can change all the same.
+  if (after.payer_type !== 'HMO') {
+    money('Reservation fee', before.reservation_fee, after.reservation_fee);
+    money('Total for this visit', before.total_due, after.total_due);
+  }
   const ways = (t: Terms) => t.payment_options.map((o) => `${optionLabel(o)}${o.approval_mode === 'MANUAL' ? ', after the clinic approves' : ''}`).join('; ');
   if (ways(before) !== ways(after) && after.payment_options.length > 0) out.push(`Ways to pay now: ${ways(after)}`);
   if (before.approval_mode !== after.approval_mode) out.push(after.approval_mode === 'MANUAL' ? 'The clinic now has to approve the booking' : 'The clinic no longer has to approve the booking');

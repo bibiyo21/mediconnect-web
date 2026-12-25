@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 /**
  * Public pending state and time limits (technical-debt increment 8). The mock API
  * never answers the first request for a `-9…` id or a `hang…` word, and is slow
- * after that (e2e/mock-api.mjs). The site stops waiting after 5 seconds.
+ * after that (e2e/mock-api.mts). The site stops waiting after 5 seconds.
  */
 const DOCTOR = '01a1ed01-0000-7000-8000-00000000d001';
 const CLINIC = '01a1ec01-0000-7000-8000-00000000c001';

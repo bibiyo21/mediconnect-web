@@ -1,5 +1,9 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { anAccount, type Cookie, type Data, type Schema } from '../tests/contract';
+
+type SignedIn = Cookie<Data<'/auth/login', 'post'>>;
+type Invitation = Schema<'MyClinicInvitationResource'>;
 
 /**
  * A signed-in session whose account is given a role that needs two-step sign-in (review-book4 A). The API then
@@ -7,8 +11,8 @@ import { expect, test, type Page } from '@playwright/test';
  * The browser calls the API itself, so it is mocked here the way the server answers. Synthetic data only.
  */
 const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
-const account = { id: 'u-a', email: 'juan.testpatient@example.test', mobile_masked: null, email_verified: true, mobile_verified: false, status: 'ACTIVE', locale: 'en', roles: ['PATIENT'], profile: { first_name: 'Juan', middle_name: null, last_name: 'Testpatient' } };
-const invitation = { id: 'inv-1', clinic: { id: 'c-1', name: 'Santos Clinic' }, location: null, member_role: 'CLINIC_MANAGER', status: 'PENDING', invited_at: '2026-12-20T02:00:00Z', expires_at: '2027-01-03T02:00:00Z' };
+const account = anAccount({ id: 'u-a', email: 'juan.testpatient@example.test' });
+const invitation: Invitation = { id: 'inv-1', clinic: { id: 'c-1', name: 'Santos Clinic' }, location: null, member_role: 'CLINIC_MANAGER', status: 'PENDING', invited_at: '2026-12-20T02:00:00Z', expires_at: '2027-01-03T02:00:00Z' };
 const REASON = 'This account now needs two-step sign-in. Sign in again: we will ask for your code, or show you where to set it up.';
 
 async function mockApi(page: Page) {
@@ -18,25 +22,25 @@ async function mockApi(page: Page) {
   await page.route(/\/api\/v1\/(auth|notifications|me)\b/, async (route) => {
     const path = new URL(route.request().url()).pathname.replace('/api/v1', '');
     state.sent.push(`${route.request().method()} ${path}`);
-    const ok = (data: unknown, meta: object = {}) => route.fulfill({ status: 200, headers, json: { success: true, data, meta, message: null } });
+    const ok = <T = never,>(data: NoInfer<T>, meta: object = {}) => route.fulfill({ status: 200, headers, json: { success: true, data, meta, message: null } });
     const no = (code: string, message: string) => route.fulfill({ status: 401, headers, json: { success: false, message, errors: {}, code } });
     if (path === '/auth/login') {
       // An account that already has two-step sign-in is asked for its code; no session is opened yet.
-      if (state.enrolled) return ok({ mfa_required: true, mfa_challenge_id: 'ch-1', mfa_challenge_expires_at: '2027-01-03T02:00:00Z' });
+      if (state.enrolled) return ok<SignedIn>({ mfa_required: true, mfa_challenge_id: 'ch-1', mfa_challenge_expires_at: '2027-01-03T02:00:00Z' });
       state.session = 'limited';
-      return ok({ device_id: 'd1', mfa: { setup_required: true, setup_url: 'https://console.example.test/two-step' } });
+      return ok<SignedIn>({ user: account, device_id: 'd1', mfa: { setup_required: true, setup_url: 'https://console.example.test/two-step' } });
     }
     if (path === '/auth/logout') {
       state.session = 'none';
-      return ok(null);
+      return ok<Data<'/auth/logout', 'post'>>({});
     }
     if (state.session === 'none') return no('UNAUTHENTICATED', 'Unauthenticated.');
     if (state.session === 'limited') return no('MFA_REQUIRED', 'Set up multi-factor authentication to continue.');
-    if (path === '/auth/me') return ok(account);
-    if (path === '/notifications/unread-count') return ok({ unread_count: 0 });
-    if (path === '/me/clinic-invitations') return ok([invitation], { page: 1, per_page: 25, total: 1, last_page: 1 });
+    if (path === '/auth/me') return ok<Data<'/auth/me'>>(account);
+    if (path === '/notifications/unread-count') return ok<Data<'/notifications/unread-count'>>({ unread_count: 0 });
+    if (path === '/me/clinic-invitations') return ok<Data<'/me/clinic-invitations'>>([invitation], { page: 1, per_page: 25, total: 1, last_page: 1 });
     state.session = 'limited';
-    return ok({ ...invitation, status: 'ACCEPTED' });
+    return ok<Data<'/me/clinic-invitations/{invitationId}/accept', 'post'>>({ ...invitation, status: 'ACCEPTED' });
   });
   return state;
 }
@@ -48,7 +52,7 @@ async function checkPage(page: Page) {
 }
 
 async function sendPassword(page: Page) {
-  await page.getByLabel('Email or mobile number').fill(account.email);
+  await page.getByLabel('Email or mobile number').fill(account.email!);
   await page.getByLabel('Password').fill('synthetic-password');
   await page.getByLabel('Password').press('Enter');
 }

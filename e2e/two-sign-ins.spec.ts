@@ -1,12 +1,15 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { aProfile, anAccount, type Cookie, type Data } from '../tests/contract';
+
+type SignedIn = Cookie<Data<'/auth/login', 'post'>>;
 
 /**
  * Two sign-ins on their way at once (the phone app's verify-phone20 V-1, asked of the website too). A sign-in that succeeds aborts
  * every request still open (lib/session.tsx `announce`), so the first answer never reaches the page or sets its
  * cookie. Synthetic data only.
  */
-const account = (who: string) => ({ id: `id-${who}`, email: `${who.toLowerCase()}@example.test`, mobile_masked: null, email_verified: true, mobile_verified: false, status: 'ACTIVE', locale: 'en', roles: ['PATIENT'], profile: { first_name: who, middle_name: null, last_name: 'Cruz' } });
+const account = (who: string) => anAccount({ id: `id-${who}`, email: `${who.toLowerCase()}@example.test`, profile: { first_name: who, middle_name: null, last_name: 'Cruz' } });
 const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
 
 /** `late`: which request of "Late" is held back until `release`. */
@@ -27,13 +30,13 @@ async function server(page: Page, late: 'password' | 'code') {
   await page.route(/\/api\/v1\//, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace('/api/v1', '');
-    const ok = (data: unknown) => route.fulfill({ status: 200, headers, json: { success: true, data, meta: { next_cursor: null, unread_count: 0 }, message: null } });
-    const signedIn = (who: string) => ((state.who = who), ok({ user: account(who), mfa: { setup_required: false } }));
-    if (path === '/auth/me') return state.who ? ok(account(state.who)) : route.fulfill({ status: 401, headers, json: { success: false, message: 'Unauthenticated.', errors: {}, code: 'UNAUTHENTICATED' } });
+    const ok = <T = never,>(data: NoInfer<T>) => route.fulfill({ status: 200, headers, json: { success: true, data, meta: { next_cursor: null, unread_count: 0 }, message: null } });
+    const signedIn = (who: string) => ((state.who = who), ok<SignedIn>({ user: account(who), device_id: 'd1', mfa: { setup_required: false, setup_url: null } }));
+    if (path === '/auth/me') return state.who ? ok<Data<'/auth/me'>>(account(state.who)) : route.fulfill({ status: 401, headers, json: { success: false, message: 'Unauthenticated.', errors: {}, code: 'UNAUTHENTICATED' } });
     if (path === '/auth/login') {
       const who = String(request.postDataJSON().identifier).startsWith('late') ? 'Late' : 'First';
       if (who === 'First') return signedIn(who);
-      if (late === 'code') return ok({ mfa_required: true, mfa_challenge_id: 'c1', mfa_challenge_expires_at: '2026-12-25T00:05:00Z' });
+      if (late === 'code') return ok<SignedIn>({ mfa_required: true, mfa_challenge_id: 'c1', mfa_challenge_expires_at: '2026-12-25T00:05:00Z' });
     }
     if (path === '/auth/login' || path === '/auth/mfa/verify') {
       state.held = path;
@@ -43,9 +46,9 @@ async function server(page: Page, late: 'password' | 'code') {
     }
     if (path === '/patients/me') {
       if (request.method() !== 'GET') state.writes.push(`${(await request.allHeaders())['x-account-id']} ${request.postData()}`);
-      return ok({ id: 'p', first_name: state.who, middle_name: null, last_name: 'Cruz', date_of_birth: '1990-05-17', sex: null, preferred_language: 'en', emergency_contact: null, address: null });
+      return ok<Data<'/patients/me'>>(aProfile({ id: 'p', first_name: state.who!, last_name: 'Cruz', date_of_birth: '1990-05-17' }));
     }
-    return ok([]);
+    return ok<Data<'/notifications'>>([]);
   });
   return state;
 }

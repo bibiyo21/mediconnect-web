@@ -1,14 +1,18 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { anAccount, type Data, type Schema } from '../tests/contract';
+
+type Invitation = Schema<'MyClinicInvitationResource'>;
+type Unread = Data<'/notifications/unread-count'>;
 
 /** Clinic team invitations (HAG-125). The browser calls the API itself, so it is mocked here. Synthetic data only. */
 const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
-const account = { id: 'u-a', email: 'juan.testpatient@example.test', mobile_masked: null, email_verified: true, mobile_verified: false, status: 'ACTIVE', locale: 'en', roles: ['PATIENT'], profile: { first_name: 'Juan', middle_name: null, last_name: 'Testpatient' } };
-const invitation = (id: string, extra: object = {}) => ({
+const account = anAccount({ id: 'u-a', email: 'juan.testpatient@example.test' });
+const invitation = (id: string, extra: Partial<Invitation> = {}): Invitation => ({
   id, clinic: { id: `c-${id}`, name: `Santos Clinic ${id}` }, location: { id: 'l1', name: 'Makati branch' }, member_role: 'CLINIC_STAFF', status: 'PENDING',
   invited_at: '2026-12-20T02:00:00Z', expires_at: '2027-01-03T02:00:00Z', ...extra,
 });
-const note = { id: '01a1ff01-0000-7000-8000-000000000001', type: 'clinics.member_invited', title: 'Clinic invitation', body: 'A clinic invited you to join its team on MediConnect. Open the app to accept or decline.', data: { invitation_id: '1' }, read_at: null, created_at: '2026-12-20T02:00:00Z' };
+const note: Schema<'NotificationResource'> = { id: '01a1ff01-0000-7000-8000-000000000001', type: 'clinics.member_invited', title: 'Clinic invitation', body: 'A clinic invited you to join its team on MediConnect. Open the app to accept or decline.', data: { invitation_id: '1' }, read_at: null, created_at: '2026-12-20T02:00:00Z' };
 
 async function mockApi(page: Page, items = [invitation('1'), invitation('2', { member_role: 'CLINIC_MANAGER', location: null })]) {
   const state = { items: [...items], sent: [] as string[], broken: false, answer: null as null | 'lost' | 'closed', hold: null as null | Promise<void> };
@@ -17,20 +21,20 @@ async function mockApi(page: Page, items = [invitation('1'), invitation('2', { m
   await page.route(/\/api\/v1\/(auth|notifications|me)\b/, async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname.replace('/api/v1', '');
-    const ok = (data: unknown, meta: object = {}) => route.fulfill({ status: 200, headers, json: { success: true, data, meta, message: null } });
+    const ok = <T = never,>(data: NoInfer<T>, meta: object = {}) => route.fulfill({ status: 200, headers, json: { success: true, data, meta, message: null } });
     const no = (status: number, code: string) => route.fulfill({ status, headers, json: { success: false, message: 'No.', errors: {}, code } });
-    if (path === '/auth/me') return ok(account);
-    if (path === '/notifications/unread-count') return ok({ unread_count: 1 });
-    if (path === '/notifications') return ok([note], { next_cursor: null, unread_count: 1 });
-    if (path.endsWith('/read')) return ok({ ...note, read_at: '2026-12-21T00:00:00Z' }, { unread_count: 0 });
-    if (path === '/me/clinic-invitations') return state.broken ? no(500, 'SERVER_ERROR') : ok(state.items, { page: 1, per_page: 25, total: state.items.length, last_page: 1 });
+    if (path === '/auth/me') return ok<Data<'/auth/me'>>(account);
+    if (path === '/notifications/unread-count') return ok<Unread>({ unread_count: 1 });
+    if (path === '/notifications') return ok<Data<'/notifications'>>([note], { next_cursor: null, unread_count: 1 });
+    if (path.endsWith('/read')) return ok<Data<'/notifications/{notificationId}/read', 'post'>>({ ...note, read_at: '2026-12-21T00:00:00Z' }, { unread_count: 0 });
+    if (path === '/me/clinic-invitations') return state.broken ? no(500, 'SERVER_ERROR') : ok<Data<'/me/clinic-invitations'>>(state.items, { page: 1, per_page: 25, total: state.items.length, last_page: 1 });
     const [id, verb] = path.split('/').slice(-2);
     state.sent.push(`${verb} ${id}`);
     if (state.answer === 'lost') return route.abort();
     if (state.hold) await state.hold;
     const found = state.items.find((i) => i.id === id);
     state.items = state.items.filter((i) => i.id !== id);
-    return state.answer === 'closed' ? no(409, 'INVALID_STATE_TRANSITION') : ok({ ...found, status: verb === 'accept' ? 'ACCEPTED' : 'DECLINED' });
+    return state.answer === 'closed' ? no(409, 'INVALID_STATE_TRANSITION') : ok<Data<'/me/clinic-invitations/{invitationId}/accept', 'post'>>({ ...found!, status: verb === 'accept' ? 'ACCEPTED' : 'DECLINED' });
   });
   return state;
 }

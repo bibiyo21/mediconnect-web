@@ -1,12 +1,19 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { aProfile, anAccount, anAppointment, type Data, type Schema } from '../tests/contract';
+
+type Profile = Data<'/patients/me'>;
+type Preferences = Data<'/notifications/preferences'>;
+type Dependent = Schema<'DependentResource'>;
+type Payment = Data<'/payments/latest'>;
+type Unread = Data<'/notifications/unread-count'>;
 
 /** Account screens (6W-7): details, devices, phone alerts, family, deletion. The API is mocked. Synthetic data only. */
 const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
-const account = { id: '01a1ed01-0000-7000-8000-00000000u001', email: 'juan.testpatient@example.test', mobile_masked: null, email_verified: true, mobile_verified: false, status: 'ACTIVE', locale: 'en', roles: ['PATIENT'], profile: { first_name: 'Juan', middle_name: null, last_name: 'Testpatient' } };
-const profile = { id: 'p1', first_name: 'Juan', middle_name: null, last_name: 'Testpatient', date_of_birth: '1990-05-17', sex: null, preferred_language: 'en', emergency_contact: null, address: null };
-const device = (id: string, extra: object = {}) => ({ id, platform: 'ANDROID', device_name: 'Galaxy test phone', app_version: '1.0.0', last_seen_at: '2026-12-20T01:00:00Z', created_at: '2026-12-01T01:00:00Z', current: false, ...extra });
-const child = (first: string) => ({ id: 'k1', first_name: first, middle_name: null, last_name: 'Testpatient', date_of_birth: '2018-05-17', sex: null, relationship: 'CHILD', authorized_at: '2026-12-01T00:00:00Z' });
+const account = anAccount({ id: '01a1ed01-0000-7000-8000-00000000u001', email: 'juan.testpatient@example.test' });
+const profile = aProfile({ date_of_birth: '1990-05-17' });
+const device = (id: string, extra: Partial<Schema<'DeviceResource'>> = {}): Schema<'DeviceResource'> => ({ id, platform: 'ANDROID', device_name: 'Galaxy test phone', app_version: '1.0.0', last_seen_at: '2026-12-20T01:00:00Z', created_at: '2026-12-01T01:00:00Z', current: false, ...extra });
+const child = (first: string): Dependent => ({ id: 'k1', first_name: first, middle_name: null, last_name: 'Testpatient', date_of_birth: '2018-05-17', sex: null, relationship: 'CHILD', authorized_at: '2026-12-01T00:00:00Z' });
 
 async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean; empty?: boolean } = {}) {
   const state = {
@@ -20,33 +27,33 @@ async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean
     const request = route.request();
     const path = new URL(request.url()).pathname.replace('/api/v1', '');
     const method = request.method();
-    const ok = (data: unknown, status = 200) => route.fulfill({ status, headers, json: { success: true, data, meta: {}, message: null } });
+    const ok = <T = never,>(data: NoInfer<T>, status = 200) => route.fulfill({ status, headers, json: { success: true, data, meta: {}, message: null } });
     const no = (status: number, message: string, errors = {}) => route.fulfill({ status, headers, json: { success: false, message, errors, code: 'ERROR' } });
     const body = method === 'GET' || method === 'DELETE' ? null : request.postDataJSON();
     if (method !== 'GET') state.writes.push({ route: `${method} ${path}`, body });
     if (!state.signedIn) return no(401, 'Unauthenticated.');
-    if (path === '/auth/me') return ok(account);
-    if (path === '/notifications') return ok([]);
-    if (path === '/notifications/unread-count') return ok({ unread_count: 0 });
+    if (path === '/auth/me') return ok<Data<'/auth/me'>>(account);
+    if (path === '/notifications') return ok<Data<'/notifications'>>([]);
+    if (path === '/notifications/unread-count') return ok<Unread>({ unread_count: 0 });
     if (state.down) return no(500, 'Server error.');
     switch (`${method} ${path}`) {
       case 'POST /auth/change-password':
         if (body.current_password !== 'synthetic-pass-1') return no(422, 'Validation failed', { current_password: ['The password is incorrect.'] });
-        return ok(null);
-      case 'GET /patients/me': return ok(profile);
-      case 'PATCH /patients/me': return ok({ ...profile, ...body });
-      case 'GET /auth/devices': return ok(state.devices);
-      case 'DELETE /auth/devices/d1': state.devices = state.devices.filter((d) => d.id !== 'd1'); return ok(null);
-      case 'GET /notifications/preferences': return ok({ push: { walk_in_doctor_checked_out: true, walk_in_cancelled: true, walk_in_transferred: true } });
-      case 'PUT /notifications/preferences': return ok(body);
-      case 'GET /patients/me/dependents': return ok(state.family);
-      case 'POST /patients/me/dependents': state.family = [child('Ana')]; return ok(child('Ana'), 201);
-      case 'PATCH /patients/me/dependents/k1': state.family = [child(body.first_name)]; return ok(child(body.first_name));
-      case 'DELETE /patients/me/dependents/k1': state.family = []; return ok(null);
+        return ok<Data<'/auth/change-password', 'post'>>({});
+      case 'GET /patients/me': return ok<Profile>(profile);
+      case 'PATCH /patients/me': return ok<Profile>({ ...profile, ...body });
+      case 'GET /auth/devices': return ok<Data<'/auth/devices'>>(state.devices);
+      case 'DELETE /auth/devices/d1': state.devices = state.devices.filter((d) => d.id !== 'd1'); return ok<Data<'/auth/devices/{deviceId}', 'delete'>>({});
+      case 'GET /notifications/preferences': return ok<Preferences>({ push: { walk_in_doctor_checked_out: true, walk_in_cancelled: true, walk_in_transferred: true } });
+      case 'PUT /notifications/preferences': return ok<Preferences>(body);
+      case 'GET /patients/me/dependents': return ok<Dependent[]>(state.family);
+      case 'POST /patients/me/dependents': state.family = [child('Ana')]; return ok<Dependent>(child('Ana'), 201);
+      case 'PATCH /patients/me/dependents/k1': state.family = [child(body.first_name)]; return ok<Dependent>(child(body.first_name));
+      case 'DELETE /patients/me/dependents/k1': state.family = []; return ok<Data<'/patients/me/dependents/{dependentId}', 'delete'>>({});
       case 'POST /auth/account/deletion-request':
         if (body.current_password !== 'synthetic-pass-1') return no(422, 'Validation failed', { current_password: ['The password is incorrect.'] });
         state.signedIn = false;
-        return ok({ deletion_scheduled_for: '2027-01-22T00:00:00Z' }, 202);
+        return ok<Data<'/auth/account/deletion-request', 'post'>>({ deletion_scheduled_for: '2027-01-22T00:00:00Z' }, 202);
       default: return no(404, 'Not found.');
     }
   });
@@ -125,7 +132,7 @@ test('change the password by keyboard', async ({ page }) => {
 test('a lost answer to the deletion request is looked up', async ({ page }) => {
   await mockApi(page);
   await page.route('**/api/v1/auth/account/deletion-request', (route) => (route.request().method() === 'POST' ? route.abort() : route.fallback()));
-  await page.route('**/api/v1/auth/account/deletion-status', (route) => route.fulfill(json({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' })));
+  await page.route('**/api/v1/auth/account/deletion-status', (route) => route.fulfill(json<Data<'/auth/account/deletion-status', 'post'>>({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' })));
   await page.goto('/account/delete');
   await page.getByLabel(/I understand/).check();
   await page.getByLabel('Password').fill('synthetic-pass-1');
@@ -197,16 +204,19 @@ test('ask to delete the account: password again, then signed out with the date',
   await expect(page.getByText(/scheduled for deletion on .*Jan 22, 2027/)).toBeVisible();
 });
 
-const visit = { id: 'a1', status: 'PENDING_PAYMENT', payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, starts_at: '2027-01-05T01:00:00Z', timezone: 'Asia/Manila', doctor: { id: 'd1', display_name: 'Dr. Test' }, service: { id: 's1', name: 'Consultation' } };
-const payment = { id: 'pay1', method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT', under_review: false, refund: null, next_action: null };
-const json = (data: unknown, status = 200) => ({ status, headers, json: { success: true, data, meta: {}, message: null } });
+const visit = anAppointment();
+const payment: Payment = {
+  id: 'pay1', payable_type: 'APPOINTMENT', payable_id: 'a1', method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT',
+  under_review: false, can_start_payment: false, cancel_requested: false, expires_at: '2027-01-05T00:30:00Z', paid_at: null, refund: null, next_action: null,
+};
+const json = <T = never,>(data: NoInfer<T>, status = 200) => ({ status, headers, json: { success: true, data, meta: {}, message: null } });
 
 test('change the email address: password, code, done', async ({ page }) => {
   const api = await mockApi(page);
   await page.route(/\/api\/v1\/auth\/(contact|contact\/otp|otp\/verify)$/, (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/contact/otp')) return route.fulfill(json({ challenge_id: 'ch1', destination_masked: 'n***@example.test' }, 202));
-    return route.fulfill(json(path.endsWith('/verify') ? { verification_token: 't'.repeat(64) } : account));
+    if (path.endsWith('/contact/otp')) return route.fulfill(json<Data<'/auth/contact/otp', 'post'>>({ challenge_id: 'ch1', channel: 'EMAIL', destination_masked: 'n***@example.test', expires_at: '2027-01-01T00:10:00Z' }, 202));
+    return route.fulfill(path.endsWith('/verify') ? json<Data<'/auth/otp/verify', 'post'>>({ verification_token: 't'.repeat(64), expires_in_minutes: 10 }) : json<Data<'/auth/contact', 'put'>>(account));
   });
   await page.goto('/account');
   await page.getByRole('link', { name: 'Change email address' }).click();
@@ -246,8 +256,8 @@ const theVisit = /\/api\/v1\/appointments\/[^/]+$/;
 test('payment return: shows the server’s latest payment, then says none was found', async ({ page }) => {
   await mockApi(page);
   let found = true;
-  await page.route(latest, (route) => route.fulfill(found ? json({ ...payment, payable_id: visit.id }) : { status: 404, headers, json: { success: false, message: 'No payment has been started.', code: 'NOT_FOUND' } }));
-  await page.route(theVisit, (route) => route.fulfill(json(visit)));
+  await page.route(latest, (route) => route.fulfill(found ? json<Payment>({ ...payment, payable_id: visit.id }) : { status: 404, headers, json: { success: false, message: 'No payment has been started.', code: 'NOT_FOUND' } }));
+  await page.route(theVisit, (route) => route.fulfill(json<Data<'/appointments/{id}'>>(visit)));
   await page.goto('/payments/return?status=paid');
   await expect(page.getByText('Your GCash payment of ₱650.00 is not confirmed yet. If you have paid, do not pay again.')).toBeVisible({ timeout: 15_000 });
   await checkPage(page, 'Your payment');
@@ -260,9 +270,9 @@ test('payment return: shows the server’s latest payment, then says none was fo
 
 test('payment return: money for a cancelled payment is being returned and the visit is not confirmed', async ({ page }) => {
   await mockApi(page);
-  const refund = { status: 'PROCESSING', reason_code: 'PAYMENT_CANCELLED_BY_PAYER', amount: payment.amount };
-  await page.route(latest, (route) => route.fulfill(json({ ...payment, status: 'PAID', payable_id: visit.id, refund })));
-  await page.route(theVisit, (route) => route.fulfill(json(visit)));
+  const refund: NonNullable<Payment['refund']> = { status: 'PROCESSING', reason_code: 'PAYMENT_CANCELLED_BY_PAYER', amount: payment.amount };
+  await page.route(latest, (route) => route.fulfill(json<Payment>({ ...payment, status: 'PAID', payable_id: visit.id, refund })));
+  await page.route(theVisit, (route) => route.fulfill(json<Data<'/appointments/{id}'>>(visit)));
   await page.goto('/payments/return');
   await expect(page.getByText(/This payment had been cancelled\. It is being returned in full\. Your visit is not confirmed\./)).toBeVisible({ timeout: 15_000 });
   await checkPage(page, 'Your payment');
@@ -305,7 +315,7 @@ test('a save names the account, and 409 ACCOUNT_CHANGED shows the next person th
     sent.push(route.request().headers()['x-account-id']);
     return route.fulfill({ status: 409, headers, json: { success: false, message: 'Refused.', code: 'ACCOUNT_CHANGED' } });
   });
-  await page.route(/\/api\/v1\/auth\/me$/, (route) => route.fulfill(json({ ...account, id: '01a1ed01-0000-7000-8000-00000000u002' })));
+  await page.route(/\/api\/v1\/auth\/me$/, (route) => route.fulfill(json<Data<'/auth/me'>>({ ...account, id: '01a1ed01-0000-7000-8000-00000000u002' })));
   await page.getByLabel('House number and street').fill('1 Test Street');
   await page.getByLabel('City or municipality').fill('Makati');
   await page.getByRole('button', { name: 'Save changes' }).click();

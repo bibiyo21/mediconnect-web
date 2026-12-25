@@ -1,8 +1,14 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { anAccount, type Cookie, type Data } from '../tests/contract';
+
+type SignedIn = Cookie<Data<'/auth/login', 'post'>>;
+type Code = Data<'/auth/forgot-password', 'post'>;
 
 /** Patient sign-in and account (W1). The browser calls the API itself, so it is mocked here. Synthetic data only. */
-const account = { id: '01a1ed01-0000-7000-8000-00000000u001', email: 'juan.testpatient@example.test', mobile_masked: null, email_verified: true, mobile_verified: false, status: 'ACTIVE', locale: 'en', roles: ['PATIENT'], profile: { first_name: 'Juan', middle_name: null, last_name: 'Testpatient' } };
+const account = anAccount({ id: '01a1ed01-0000-7000-8000-00000000u001', email: 'juan.testpatient@example.test' });
+/** A sign-in that needs no code. */
+const signedInWith = (setup_required: boolean, setup_url: string | null = null): Extract<SignedIn, { user: unknown }> => ({ user: account, device_id: 'd1', mfa: { setup_required, setup_url } });
 const CSRF = 'e2e-csrf-token';
 const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
 
@@ -11,40 +17,40 @@ async function mockApi(page: Page, options: { signedIn?: boolean; down?: boolean
   // The API's XSRF-TOKEN cookie is readable by the site by design; the session cookie (HttpOnly) is not simulated.
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: CSRF, domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
-  await page.route(/\/api\/v1\/appointments/, (route) => route.fulfill({ status: 200, headers, json: { success: true, data: [], meta: { next_cursor: null }, message: null } }));
+  await page.route(/\/api\/v1\/appointments/, (route) => route.fulfill({ status: 200, headers, json: { success: true, data: [] satisfies Data<'/appointments'>, meta: { next_cursor: null }, message: null } }));
   await page.route(/\/api\/v1\/auth\//, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace('/api/v1', '');
     const reply = (status: number, body: object) => route.fulfill({ status, headers, json: body });
-    const ok = (data: unknown, status = 200) => reply(status, { success: true, data, meta: {}, message: null });
+    const ok = <T = never,>(data: NoInfer<T>, status = 200) => reply(status, { success: true, data, meta: {}, message: null });
     const fail = (status: number, message: string, errors = {}) => reply(status, { success: false, message, errors, code: 'ERROR' });
     if (request.method() === 'POST') state.csrf.push((await request.allHeaders())['x-xsrf-token']);
     if (state.down) return fail(503, 'Down.');
     const body = request.method() === 'POST' ? (request.postDataJSON() ?? {}) : {};
     switch (path) {
       case '/auth/me':
-        return state.signedIn ? ok(account) : fail(401, 'Unauthenticated.');
+        return state.signedIn ? ok<Data<'/auth/me'>>(account) : fail(401, 'Unauthenticated.');
       case '/auth/forgot-password':
       case '/auth/otp':
-        return ok({ challenge_id: 'c1', channel: 'EMAIL', destination_masked: 'j***@example.test', expires_at: '2026-12-08T00:05:00Z' }, 202);
+        return ok<Code>({ challenge_id: 'c1', channel: 'EMAIL', destination_masked: 'j***@example.test', expires_at: '2026-12-08T00:05:00Z' }, 202);
       case '/auth/otp/verify':
-        return body.code === '123456' ? ok({ verification_token: 'v'.repeat(64), expires_in_minutes: 10 }) : fail(422, 'The code is incorrect or has expired.', { code: ['The code is incorrect or has expired.'] });
+        return body.code === '123456' ? ok<Data<'/auth/otp/verify', 'post'>>({ verification_token: 'v'.repeat(64), expires_in_minutes: 10 }) : fail(422, 'The code is incorrect or has expired.', { code: ['The code is incorrect or has expired.'] });
       case '/auth/register':
         state.signedIn = true;
-        return ok({ user: account, mfa: { setup_required: false } }, 201);
+        return ok<Cookie<Data<'/auth/register', 'post'>>>(signedInWith(false), 201);
       case '/auth/login':
         if (body.password !== 'synthetic-pass-1') return fail(401, 'The credentials are incorrect.');
-        if (options.mfa) return ok({ mfa_required: true, mfa_challenge_id: 'm1', mfa_challenge_expires_at: '2026-12-08T00:05:00Z' });
-        if (options.setup !== undefined) return ok({ user: account, mfa: { setup_required: true, setup_url: options.setup } });
+        if (options.mfa) return ok<SignedIn>({ mfa_required: true, mfa_challenge_id: 'm1', mfa_challenge_expires_at: '2026-12-08T00:05:00Z' });
+        if (options.setup !== undefined) return ok<SignedIn>(signedInWith(true, options.setup));
         state.signedIn = true;
-        return ok({ user: account, mfa: { setup_required: false } });
+        return ok<SignedIn>(signedInWith(false));
       case '/auth/reset-password':
         state.reset.push(body);
         state.signedIn = false;
-        return ok(null);
+        return ok<Data<'/auth/reset-password', 'post'>>({});
       case '/auth/logout':
         state.signedIn = false;
-        return ok(null);
+        return ok<Data<'/auth/logout', 'post'>>({});
       default:
         return fail(404, 'Not found.');
     }

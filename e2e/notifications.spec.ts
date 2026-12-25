@@ -1,42 +1,47 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { anAccount, type Data, type Schema } from '../tests/contract';
+
+type Note = Schema<'NotificationResource'>;
+type Unread = Data<'/notifications/unread-count'>;
+type Read = Data<'/notifications/{notificationId}/read', 'post'>;
 
 /** The patient's in-app notifications (6W-6). The browser calls the API itself, so it is mocked here. Synthetic data only. */
 const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
-const account = (id: string, first: string) => ({ id, email: `${first.toLowerCase()}.testpatient@example.test`, mobile_masked: null, email_verified: true, mobile_verified: false, status: 'ACTIVE', locale: 'en', roles: ['PATIENT'], profile: { first_name: first, middle_name: null, last_name: 'Testpatient' } });
-const note = (n: number, extra: object = {}) => ({
+const account = (id: string, first: string) => anAccount({ id, email: `${first.toLowerCase()}.testpatient@example.test`, profile: { first_name: first, middle_name: null, last_name: 'Testpatient' } });
+const note = (n: number, extra: Partial<Note> = {}): Note => ({
   id: `01a1ff01-0000-7000-8000-00000000000${n}`, type: 'appointments.confirmed', title: `Appointment confirmed ${n}`, body: 'Open the app for details.',
-  data: { appointment_id: '01a1ef01-0000-7000-8000-00000000a001' }, read_at: null, created_at: '2026-12-20T01:00:00Z', ...extra,
+  data: { appointment_id: '01a1ef01-0000-7000-8000-00000000a001' } as Note['data'], read_at: null, created_at: '2026-12-20T01:00:00Z', ...extra,
 });
 
-async function mockApi(page: Page, options: { items?: object[]; fail?: boolean } = {}) {
+async function mockApi(page: Page, options: { items?: Note[]; fail?: boolean } = {}) {
   const state = { who: 'A' as 'A' | 'B' | null, fail: options.fail ?? false, items: options.items ?? [note(1), note(2, { read_at: '2026-12-20T02:00:00Z', data: {}, type: 'walkins.called', title: 'Your turn at the clinic' })], read: [] as string[], holdB: null as null | Promise<void> };
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
   await page.route(/\/api\/v1\/(auth|notifications)/, async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname.replace('/api/v1', '');
-    const ok = (data: unknown, meta: object = {}) => route.fulfill({ status: 200, headers, json: { success: true, data, meta, message: null } });
+    const ok = <T = never,>(data: NoInfer<T>, meta: object = {}) => route.fulfill({ status: 200, headers, json: { success: true, data, meta, message: null } });
     const no = (status: number, message: string) => route.fulfill({ status, headers, json: { success: false, message, errors: {}, code: 'ERROR' } });
-    if (path === '/auth/logout') { state.who = null; return ok(null); }
+    if (path === '/auth/logout') { state.who = null; return ok<Data<'/auth/logout', 'post'>>({}); }
     if (!state.who) return no(401, 'Unauthenticated.');
-    if (path === '/auth/me') return ok(state.who === 'A' ? account('u-a', 'Juan') : account('u-b', 'Maria'));
+    if (path === '/auth/me') return ok<Data<'/auth/me'>>(state.who === 'A' ? account('u-a', 'Juan') : account('u-b', 'Maria'));
     if (path === '/notifications/read-all') {
       state.read.push(route.request().postDataJSON().up_to_id);
-      return ok({ unread_count: 0 });
+      return ok<Data<'/notifications/read-all', 'post'>>({ unread_count: 0 });
     }
     if (path.endsWith('/read')) {
       const id = path.split('/')[2];
       state.read.push(id);
-      return ok({ ...note(1), id, read_at: '2026-12-21T00:00:00Z' }, { unread_count: 0 });
+      return ok<Read>({ ...note(1), id, read_at: '2026-12-21T00:00:00Z' }, { unread_count: 0 });
     }
     if (state.fail) return no(500, 'Server error.');
     if (state.who === 'B' && state.holdB) await state.holdB;
     const mine = state.who === 'A' ? state.items : [];
     const unread = mine.length ? 1 : 0;
-    if (path === '/notifications/unread-count') return ok({ unread_count: unread });
-    if (url.searchParams.get('cursor') === 'two') return ok([note(3, { title: 'Appointment moved' })], { next_cursor: null, unread_count: unread });
-    return ok(mine, { next_cursor: mine.length ? 'two' : null, unread_count: unread });
+    if (path === '/notifications/unread-count') return ok<Unread>({ unread_count: unread });
+    if (url.searchParams.get('cursor') === 'two') return ok<Data<'/notifications'>>([note(3, { title: 'Appointment moved' })], { next_cursor: null, unread_count: unread });
+    return ok<Data<'/notifications'>>(mine, { next_cursor: mine.length ? 'two' : null, unread_count: unread });
   });
   return state;
 }

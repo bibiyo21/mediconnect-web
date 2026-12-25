@@ -72,8 +72,10 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const [terms, setTerms] = useState<TermsState | null>(null);
   const [choice, setChoice] = useState<PaymentChoice | ''>('');
   const [choiceMissing, setChoiceMissing] = useState(false);
-  // What changed since the patient last saw the terms; null: nothing to tell.
-  const [changes, setChanges] = useState<string[] | null>(null);
+  // What changed since the patient last saw the terms; null: nothing to tell. 'unread': refused, and the new terms are not read yet.
+  const [changes, setChanges] = useState<string[] | 'unread' | null>(null);
+  // The terms of a refused booking, kept until new ones of the same payer are read and compared with them.
+  const refused = useRef<Terms | null>(null);
   // Only the latest reading of the terms counts.
   const termsTurn = useRef(0);
   const signedIn = status === 'signedIn';
@@ -148,6 +150,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     setChoice('');
     setChoiceMissing(false);
     setChanges(null);
+    refused.current = null;
     choose(null);
     setMessage(why);
     setReleased(good);
@@ -169,6 +172,11 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
       const data = await readTerms(held.reservation_id, who);
       if (mine !== termsTurn.current) return undefined;
       setTerms({ payer: who, data });
+      const before = refused.current;
+      if (before && (!data || data.payer_type === before.payer_type)) {
+        refused.current = null;
+        setChanges(data ? termsChanges(before, data, held.slot.timezone) : []);
+      }
       return data;
     } catch (error) {
       if (mine !== termsTurn.current) return undefined;
@@ -229,8 +237,9 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         // Nothing was booked. Read them again and ask again; the next press is a new request.
         setBookUnknown(false);
         setChoice('');
-        const next = await loadTerms(held, payer);
-        if (next !== 'gone') setChanges(next ? termsChanges(current, next, held.slot.timezone) : []);
+        refused.current = current;
+        setChanges('unread');
+        await loadTerms(held, payer);
       } else if (error instanceof ApiError && (error.code === 'SLOT_UNAVAILABLE' || error.status === 404)) {
         const why = error.status === 404 ? HOLD_ENDED : error.message;
         startAgain(bookUnknown || why.includes('already used') ? `${why} ${CHECK_MINE}` : why);
@@ -374,8 +383,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         />
         {changes ? (
           <Notice tone="error">
-            <p>The price or rules changed, so nothing was booked. Check the changes, then try again.</p>
-            {changes.length > 0 ? <ul>{changes.map((c) => <li key={c}>{c}</li>)}</ul> : null}
+            <p>The price or rules changed, so nothing was booked.{changes === 'unread' ? '' : ' Check the changes, then try again.'}</p>
+            {changes !== 'unread' && changes.length > 0 ? <ul>{changes.map((c) => <li key={c}>{c}</li>)}</ul> : null}
           </Notice>
         ) : null}
         {reading ? <p role="status" className="muted">Checking the price and terms…</p> : null}

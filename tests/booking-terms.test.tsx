@@ -272,6 +272,22 @@ describe('sending the booking', () => {
     expect(second.body).toMatchObject({ accepted_terms: 'hash-2' });
   });
 
+  // N-2 (check-fees26): the new terms cannot be read at once after the refusal.
+  it('keeps what the patient saw, and lists the changes when a later read succeeds', async () => {
+    routes[TERMS] = [ok<Terms>(terms()), refuse(500, 'SERVER_ERROR', 'boom'), ok<Terms>(terms({ terms_hash: 'hash-2', reservation_fee: php(30000) }))];
+    routes['POST /appointments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'The terms changed.', 'terms_changed')];
+    await review();
+    await pick(/Pay everything online/);
+    await press('Reserve this time');
+    await screen.findByRole('button', { name: 'Check the terms again' });
+    expect(page()).toContain('The price or rules changed, so nothing was booked.');
+    expect(page()).not.toContain('Check the changes');
+    await press('Check the terms again');
+    await screen.findByText('Reservation fee: was ₱200.00, now ₱300.00');
+    expect(page()).toContain('The price or rules changed, so nothing was booked. Check the changes, then try again.');
+    expect(sent('POST /appointments')).toHaveLength(1);
+  });
+
   it('uses a new key after the choice changes', async () => {
     routes['POST /appointments'] = [refuse(429, 'TOO_MANY_REQUESTS', 'slow down'), booked()];
     await review();

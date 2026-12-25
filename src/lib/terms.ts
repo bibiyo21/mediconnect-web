@@ -13,13 +13,13 @@ export type PaymentChoice = PaymentOption['choice'];
 
 /**
  * Null: the server has no terms (clinic booking settings are not switched on), so booking is as before. Only the API's own
- * 404 means that; any other failure is thrown and must never fall back to booking without terms.
+ * 404 with code NOT_FOUND means that; any other failure is thrown and must never fall back to booking without terms.
  */
 export async function readTerms(reservationId: string, payer: 'SELF_PAY' | 'HMO'): Promise<Terms | null> {
   try {
     return await get('/availability/holds/{reservationId}/terms', { params: { reservationId }, query: { payer_type: payer }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404 && error.fromApi) return null;
+    if (error instanceof ApiError && error.status === 404 && error.fromApi && error.code === 'NOT_FOUND') return null;
     throw error;
   }
 }

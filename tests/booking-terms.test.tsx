@@ -115,6 +115,8 @@ describe('a failed terms read', () => {
     ['a server error', refuse(500, 'SERVER_ERROR', 'boom')],
     ['no connection', 'network'],
     ['a 404 that is not from the API', [404, { message: 'proxy' }]],
+    ['a 404 with success false and no code', [404, { success: false, message: 'proxy' }]],
+    ['a 404 with another code', refuse(404, 'ROUTE_NOT_FOUND', 'No route.')],
   ])('is an error with a retry after %s, never the old flow', async (_, reply) => {
     routes[TERMS] = [reply, ok<Terms>(terms())];
     await review();

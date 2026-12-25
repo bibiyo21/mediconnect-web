@@ -107,3 +107,17 @@ test.describe('next open time on a profile', () => {
     });
   }
 });
+
+test('the home page offers only what can be used today', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Find doctors and clinics near you, and book a clinic visit');
+  const features = page.getByRole('region', { name: 'What you can do today' });
+  await expect(features.getByRole('heading', { level: 3 })).toHaveText(['Search by HMO and time', 'Book an appointment', 'Use your HMO', 'Care for your family']);
+  // Neither the walk-in queue nor video visits can be used yet, so neither is mentioned.
+  await expect(page.getByRole('main')).not.toContainText(/queue|walk-in|video|online consult|in person or online|coming|soon|planned|app launch/i);
+  await expect(page.locator('meta[name="description"]')).toHaveAttribute('content', 'Find doctors and clinics in the Philippines and book clinic visits.');
+  await page.getByRole('link', { name: 'See what you can do' }).click();
+  await expect(page).toHaveURL(/#features$/);
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+});

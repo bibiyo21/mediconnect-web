@@ -5,7 +5,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: { default: 'MediConnect', template: '%s · MediConnect' },
-  description: 'Find doctors and clinics in the Philippines, book appointments and consult online.',
+  description: 'Find doctors and clinics in the Philippines and book clinic visits.',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

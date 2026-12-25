@@ -29,7 +29,6 @@ main { max-width: var(--size-content-max); margin: 0 auto; padding: var(--space-
 .feature { background: var(--color-surface); border: var(--size-hairline) solid var(--color-border); border-radius: var(--radius-md); padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-2); }
 .feature h3, .trust h3 { margin: var(--space-2) 0 0; font-size: var(--font-size-subheading); line-height: var(--line-height-subheading); }
 .feature p, .trust p { margin: 0; color: var(--color-text-secondary); }
-.feature__phase { margin-top: auto !important; padding-top: var(--space-2); font-size: var(--font-size-small); line-height: var(--line-height-small); color: var(--color-primary) !important; font-weight: var(--font-weight-label); }
 .trust { display: flex; gap: var(--space-4); align-items: flex-start; }
 .trust img { flex-shrink: 0; }
 .emergency { max-width: none; margin: var(--space-8) 0 0; padding: var(--space-4); border-radius: var(--radius-md); background: var(--color-warning-soft); color: var(--color-text-primary); }
@@ -37,7 +36,7 @@ main { max-width: var(--size-content-max); margin: 0 auto; padding: var(--space-
 @media (min-width: 600px) { .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (min-width: 1024px) {
   .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding-block: var(--space-8) var(--space-16); }
-  .feature-grid, .trust-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .trust-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (min-width: 600px) { main { padding-inline: var(--space-6); } .bar { padding-inline: var(--space-6); } }

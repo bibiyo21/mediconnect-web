@@ -5,18 +5,14 @@ import { BOOKING_STATUS } from '@/lib/directory';
 /* eslint-disable @next/next/no-img-element -- static SVG icons and a pre-sized WebP with srcset; no optimiser needed */
 
 /**
- * Public home page. MediConnect is in development: nothing here offers a
- * search, booking or account action that does not exist yet. Each feature
- * is labelled Planned, Available now, or ready for launch once it is built
- * (development-roadmap.md has the phases).
+ * Public home page. MediConnect is in development: it lists only what can be used on this website today, and
+ * nothing that is planned or built but not released (development-roadmap.md has the phases).
  */
 const FEATURES = [
-  { icon: 'find-a-doctor', title: 'Search by HMO and time', body: 'Filter doctors by the HMO they accept and by open in-person times. This is not a promise of coverage.', phase: 'Available now' },
-  { icon: 'book-appointment', title: 'Book an appointment', body: 'Reserve a clinic visit, with no double booking.', phase: 'Available now' },
-  { icon: 'hospitals-clinics', title: 'Join a clinic queue', body: 'Register as a walk-in and follow your place in line.', phase: 'Ready for the app launch' },
-  { icon: 'video-consultation', title: 'Consult online', body: 'Private video rooms that fall back to audio on a weak connection.', phase: 'Planned' },
-  { icon: 'hmo-coverage', title: 'Use your HMO', body: 'Save your HMO card and choose it when you book. Coverage is confirmed by the clinic, never assumed.', phase: 'Available now' },
-  { icon: 'family-dependents', title: 'Care for your family', body: 'Manage your children’s and parents’ profiles from one account.', phase: 'Ready for the app launch' },
+  { icon: 'find-a-doctor', title: 'Search by HMO and time', body: 'Filter doctors by the HMO they accept and by open in-person times. This is not a promise of coverage.' },
+  { icon: 'book-appointment', title: 'Book an appointment', body: 'Reserve a clinic visit, with no double booking.' },
+  { icon: 'hmo-coverage', title: 'Use your HMO', body: 'Save your HMO card and choose it when you book. Coverage is confirmed by the clinic, never assumed.' },
+  { icon: 'family-dependents', title: 'Care for your family', body: 'Manage your children’s and parents’ profiles from one account.' },
 ] as const;
 
 const TRUST = [
@@ -31,16 +27,16 @@ export default function HomePage() {
       <section className="hero" aria-labelledby="hero-title">
         <div className="hero__text">
           <p className="eyebrow">For patients in the Philippines</p>
-          <h1 id="hero-title">Find doctors and clinics near you, and see them in person or online</h1>
+          <h1 id="hero-title">Find doctors and clinics near you, and book a clinic visit</h1>
           <p className="lead">
-            MediConnect brings independent doctors and clinics into one place. Search verified doctors and see open in-person times today. Soon you will be able to join a clinic queue and consult by video.
+            MediConnect brings independent doctors and clinics into one place. Search verified doctors and see open in-person times today.
           </p>
           <p className="notice" role="note">
             MediConnect is in development. You can search verified doctors and clinics. {BOOKING_STATUS}
           </p>
           <div className="hero__actions">
             <Link className="button" href="/search">Find a doctor<LinkPending /></Link>
-            <a className="button button--secondary" href="#features">See what is coming</a>
+            <a className="button button--secondary" href="#features">See what you can do</a>
           </div>
         </div>
         <img
@@ -56,14 +52,13 @@ export default function HomePage() {
       </section>
 
       <section id="features" className="section" aria-labelledby="features-title">
-        <h2 id="features-title">What you can do, and what is coming</h2>
+        <h2 id="features-title">What you can do today</h2>
         <ul className="feature-grid">
           {FEATURES.map((f) => (
             <li key={f.title} className="feature">
               <img src={`/assets/brand/icons/${f.icon}.svg`} alt="" width={48} height={48} />
               <h3>{f.title}</h3>
               <p>{f.body}</p>
-              <p className="feature__phase">{f.phase}</p>
             </li>
           ))}
         </ul>

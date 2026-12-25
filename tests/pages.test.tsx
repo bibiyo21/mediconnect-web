@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import HomePage from '@/app/page';
 import { BookingNotice } from '@/components/Directory';
@@ -39,14 +39,11 @@ describe('public site shell', () => {
 });
 
 describe('home page features', () => {
-  it('marks only what exists as available', () => {
+  it('lists only what can be used today', () => {
     render(<HomePage />);
-    const phase = (title: string) => screen.getByRole('heading', { name: title }).closest('li')?.querySelector('.feature__phase')?.textContent;
-    expect(phase('Search by HMO and time')).toBe('Available now');
-    expect(phase('Use your HMO')).toBe('Available now');
-    expect(phase('Book an appointment')).toBe('Available now');
-    expect(phase('Join a clinic queue')).toBe('Ready for the app launch');
-    expect(phase('Consult online')).toBe('Planned');
+    const features = within(screen.getByRole('region', { name: 'What you can do today' }));
+    expect(features.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Search by HMO and time', 'Book an appointment', 'Use your HMO', 'Care for your family']);
+    expect(document.body.textContent).not.toMatch(/queue|walk-in|video|online consult|in person or online|coming|soon|planned|app launch/i);
     cleanup();
   });
 });

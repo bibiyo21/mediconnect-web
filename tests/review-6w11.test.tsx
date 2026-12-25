@@ -7,16 +7,21 @@ import { ResetPasswordForm } from '@/components/patient/ResetPasswordForm';
 import { SignInForm } from '@/components/patient/SignInForm';
 import { post } from '@/lib/api';
 import { MOVED_ACCOUNT, SessionProvider, SESSION_ENDED, useSession } from '@/lib/session';
+import { aProfile, anAccount, type Data } from './contract';
+
+type SignedOut = Data<'/auth/logout', 'post'>;
+type Unread = Data<'/notifications/unread-count'>;
+type Status = Data<'/auth/account/deletion-status', 'post'>;
 
 /** review-6w11. The real provider, API code and screens over a fake server. Synthetic data only. */
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }), usePathname: () => '/account/delete' }));
 
 type Reply = { status: number; body: unknown } | 'network' | 'never';
-const ok = (data: unknown): Reply => ({ status: 200, body: { success: true, data, meta: {} } });
+const ok = <T = never,>(data: NoInfer<T>): Reply => ({ status: 200, body: { success: true, data, meta: {} } });
 const refuse = (status: number, errors: Record<string, string[]> = {}, message = 'Refused.'): Reply => ({ status, body: { success: false, message, errors } });
 const SUSPENDED = 'This account is not active. Please contact support.';
 const DOWN = refuse(500);
-const me = (id: string) => ok({ id });
+const me = (id: string) => ok<Data<'/auth/me'>>(anAccount({ id }));
 const DELETE = 'POST /auth/account/deletion-request';
 const STATUS = 'POST /auth/account/deletion-status';
 
@@ -30,7 +35,7 @@ let store: typeof import('@/lib/deletion') | null = null;
 beforeEach(async () => {
   calls = [];
   csrf = async () => {};
-  routes = { 'GET /auth/me': me('ana'), 'POST /auth/logout': ok(null), 'PATCH /patients/me': ok({}), 'GET /notifications/unread-count': ok({ unread_count: 0 }) };
+  routes = { 'GET /auth/me': me('ana'), 'POST /auth/logout': ok<SignedOut>({}), 'PATCH /patients/me': ok<Data<'/patients/me', 'patch'>>(aProfile()), 'GET /notifications/unread-count': ok<Unread>({ unread_count: 0 }) };
   // Not there before the fix.
   store = await import('@/lib/deletion').catch(() => null);
   store?.forgetDeletion();
@@ -107,7 +112,7 @@ describe('"Sign out of this browser" never ends another person’s session (m-1)
     expect(signals[0].aborted).toBe(true);
     routes['GET /auth/me'] = me('ben');
     await tell('changed');
-    await act_(() => answer(ok(null)));
+    await act_(() => answer(ok<SignedOut>({})));
     expect(session.status).toBe('signedIn');
     expect(session.account?.id).toBe('ben');
   });
@@ -199,7 +204,7 @@ describe('rules that had no test (m-5)', () => {
     routes['GET /auth/me'] = refuse(401);
     await comeBack();
     await act_(() => session.announce());
-    await act_(() => answer(ok({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' })));
+    await act_(() => answer(ok<Status>({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' })));
     expect(notice()).not.toContain('Jan 22, 2027');
   });
 
@@ -234,7 +239,7 @@ describe('rules that had no test (m-5)', () => {
 
   it('forgets the receipt once the date is shown', async () => {
     routes[DELETE] = 'never';
-    routes[STATUS] = ok({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' });
+    routes[STATUS] = ok<Status>({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' });
     await mount(<DeleteAccount />);
     await askToDelete();
     routes['GET /auth/me'] = refuse(401);

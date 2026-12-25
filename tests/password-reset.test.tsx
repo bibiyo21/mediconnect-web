@@ -23,8 +23,13 @@ const server = vi.hoisted(() => {
   return state;
 });
 
+import { anAccount, type Data } from './contract';
+
+type Code = Data<'/auth/forgot-password', 'post'>;
+type Verified = Data<'/auth/otp/verify', 'post'>;
+
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-const ok = (data: unknown, status = 200) => () => json(status, { success: true, data, meta: {}, message: null });
+const ok = <T = never,>(data: NoInfer<T>, status = 200) => () => json(status, { success: true, data, meta: {}, message: null });
 const fail = (status: number, message: string, errors: Record<string, string[]> = {}) => () => json(status, { success: false, message, errors, code: 'ERROR' });
 
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -48,9 +53,9 @@ async function enterPasswordStep() {
 beforeEach(() => {
   server.routes = {
     'GET /auth/me': fail(401, 'Unauthenticated.'),
-    'POST /auth/forgot-password': ok({ challenge_id: 'c1', channel: 'SMS', destination_masked: '+63*******000', expires_at: '2026-12-08T00:05:00Z' }, 202),
-    'POST /auth/otp/verify': ok({ verification_token: 'v'.repeat(64), expires_in_minutes: 10 }),
-    'POST /auth/reset-password': ok(null),
+    'POST /auth/forgot-password': ok<Code>({ challenge_id: 'c1', channel: 'SMS', destination_masked: '+63*******000', expires_at: '2026-12-08T00:05:00Z' }, 202),
+    'POST /auth/otp/verify': ok<Verified>({ verification_token: 'v'.repeat(64), expires_in_minutes: 10 }),
+    'POST /auth/reset-password': ok<Data<'/auth/reset-password', 'post'>>({}),
   };
   server.calls = [];
 });
@@ -88,7 +93,7 @@ describe('password reset', () => {
     await toPasswordStep();
     await click('Change password');
     expect(screen.getByText('This password has appeared in a data leak.')).toBeTruthy();
-    server.routes['POST /auth/reset-password'] = ok(null);
+    server.routes['POST /auth/reset-password'] = ok<Data<'/auth/reset-password', 'post'>>({});
     await click('Change password');
     expect(screen.getByText(/Your password was changed/)).toBeTruthy();
     expect(called('POST /auth/otp/verify')).toHaveLength(1);
@@ -159,7 +164,7 @@ describe('password reset', () => {
       type('Email or mobile number', '0917 000 0000');
       await click('Send code');
       expect(screen.getByRole('button', { name: 'Send a new code (in 60 s)' }).hasAttribute('disabled')).toBe(true);
-      server.routes['POST /auth/forgot-password'] = ok({ challenge_id: 'c2', channel: 'SMS', destination_masked: '+63*******000', expires_at: '2026-12-08T00:05:00Z' }, 202);
+      server.routes['POST /auth/forgot-password'] = ok<Code>({ challenge_id: 'c2', channel: 'SMS', destination_masked: '+63*******000', expires_at: '2026-12-08T00:05:00Z' }, 202);
       // One second per act, so React re-renders and schedules the next tick.
       for (let second = 0; second < 60; second += 1) {
         await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
@@ -176,7 +181,7 @@ describe('password reset', () => {
   });
 
   it('ends a signed-in browser session after the reset', async () => {
-    server.routes['GET /auth/me'] = ok({ id: 'synthetic-account' });
+    server.routes['GET /auth/me'] = ok<Data<'/auth/me'>>(anAccount({ id: 'synthetic-account' }));
     await act(async () => { render(<SessionProvider><ResetPasswordForm /><SessionProbe /></SessionProvider>); });
     expect(screen.getByTestId('session-status').textContent).toBe('signedIn|');
     await enterPasswordStep();

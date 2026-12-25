@@ -4,12 +4,13 @@ import { CONTACT_UNKNOWN, ContactChange } from '@/components/patient/ContactChan
 import { UNDER_REVIEW } from '@/components/patient/PaymentPanel';
 import { PaymentReturn } from '@/components/patient/PaymentReturn';
 import { afterSignIn } from '@/lib/next';
+import { anAccount, anAppointment, type Data } from './contract';
 
 const session = vi.hoisted(() => ({ status: 'signedIn', account: { id: 'u1', email: 'juan@example.test' as string | null, mobile_masked: null }, refresh: vi.fn() }));
 vi.mock('@/lib/session', () => ({ useSession: () => session, REQUEST_TIMEOUT_MS: 10_000 }));
 
 type Reply = [number, object] | 'network';
-const ok = (data: unknown, status = 200): Reply => [status, { success: true, data, meta: {} }];
+const ok = <T = never,>(data: NoInfer<T>, status = 200): Reply => [status, { success: true, data, meta: {} }];
 const refuse = (status: number, errors: Record<string, string[]> = {}): Reply => [status, { success: false, message: 'Refused.', errors }];
 
 let routes: Record<string, Reply[]>;
@@ -21,9 +22,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   calls = [];
   routes = {
-    'POST /auth/contact/otp': [ok({ challenge_id: 'ch1', destination_masked: 'n***@example.test' }, 202)],
-    'POST /auth/otp/verify': [ok({ verification_token: 't'.repeat(64) })],
-    'PUT /auth/contact': [ok({ id: 'u1' })],
+    'POST /auth/contact/otp': [ok<Data<'/auth/contact/otp', 'post'>>({ challenge_id: 'ch1', channel: 'EMAIL', destination_masked: 'n***@example.test', expires_at: '2027-01-01T00:10:00Z' }, 202)],
+    'POST /auth/otp/verify': [ok<Data<'/auth/otp/verify', 'post'>>({ verification_token: 't'.repeat(64), expires_in_minutes: 10 })],
+    'PUT /auth/contact': [ok<Data<'/auth/contact', 'put'>>(anAccount())],
   };
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
     const path = new URL(url).pathname.replace('/api/v1', '');
@@ -54,7 +55,7 @@ const toCode = async () => {
 
 describe('changing the email address or mobile number', () => {
   it('asks for the password, verifies the code once and puts the new address', async () => {
-    routes['PUT /auth/contact'] = [refuse(429), ok({ id: 'u1' })];
+    routes['PUT /auth/contact'] = [refuse(429), ok<Data<'/auth/contact', 'put'>>(anAccount())];
     await toCode();
     expect(sent('POST /auth/contact/otp')[0].body).toEqual({ email: 'new@example.test', current_password: 'synthetic-pass-1' });
     type('6-digit code', '123456');
@@ -144,7 +145,7 @@ describe('rules of the contact form (review-6w8 m-6)', () => {
   it('forgets the proof after a new code and after the server refuses it', async () => {
     vi.useFakeTimers();
     try {
-      routes['PUT /auth/contact'] = [refuse(429), refuse(422, { verification_token: ['The verification is invalid or has expired.'] }), ok({ id: 'u1' })];
+      routes['PUT /auth/contact'] = [refuse(429), refuse(422, { verification_token: ['The verification is invalid or has expired.'] }), ok<Data<'/auth/contact', 'put'>>(anAccount())];
       await toCode();
       expect((screen.getByRole('button', { name: /Send a new code/ }) as HTMLButtonElement).disabled).toBe(true);
       type('6-digit code', '123456');
@@ -161,14 +162,19 @@ describe('rules of the contact form (review-6w8 m-6)', () => {
   });
 });
 
-const visit = (id: string, extra: object = {}) => ({ id, status: 'PENDING_PAYMENT', payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, starts_at: '2027-01-05T01:00:00Z', timezone: 'Asia/Manila', doctor: { id: 'd1', display_name: 'Dr. Test' }, service: { id: 's1', name: 'Consultation' }, ...extra });
-const payment = (extra: object = {}) => ({ id: 'pay1', method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT', under_review: false, refund: null, next_action: null, ...extra });
+type Detail = Data<'/appointments/{id}'>;
+type Payment = Data<'/payments/latest'>;
+const visit = (id: string, extra: Partial<Detail> = {}) => anAppointment({ id, ...extra });
+const payment = (extra: Partial<Payment> = {}): Payment => ({
+  id: 'pay1', payable_type: 'APPOINTMENT', payable_id: 'a1', method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT',
+  under_review: false, can_start_payment: false, cancel_requested: false, expires_at: '2027-01-05T00:30:00Z', paid_at: null, refund: null, next_action: null, ...extra,
+});
 
 describe('the payment return page', () => {
   const latest = 'GET /payments/latest';
   const detail = 'GET /appointments/a1';
-  const found = (extra: object = {}) => ok(payment({ payable_id: 'a1', ...extra }));
-  beforeEach(() => { routes[detail] = [ok(visit('a1'))]; });
+  const found = (extra: Partial<Payment> = {}) => ok<Payment>(payment({ payable_id: 'a1', ...extra }));
+  beforeEach(() => { routes[detail] = [ok<Detail>(visit('a1'))]; });
 
   it('shows only what the server says, whatever the address says', async () => {
     window.history.pushState({}, '', '/payments/return?status=paid&payment_id=evil');
@@ -204,7 +210,7 @@ describe('the payment return page', () => {
   });
 
   it('a cancelled payment whose money came late is being returned, and the visit is not confirmed', async () => {
-    const refund = { status: 'PROCESSING', reason_code: 'PAYMENT_CANCELLED_BY_PAYER', amount: { amount: 65000, currency: 'PHP' } };
+    const refund: NonNullable<Payment['refund']> = { status: 'PROCESSING', reason_code: 'PAYMENT_CANCELLED_BY_PAYER', amount: { amount: 65000, currency: 'PHP' } };
     routes[latest] = [found({ status: 'PAID', refund }), found({ status: 'REFUNDED', refund: { ...refund, status: 'SUCCEEDED' } })];
     await show(<PaymentReturn />);
     expect(screen.getByText(/This payment had been cancelled\. It is being returned in full\. Your visit is not confirmed\./)).toBeTruthy();

@@ -6,6 +6,15 @@ import { RegisterForm } from '@/components/patient/RegisterForm';
 import { SignInForm } from '@/components/patient/SignInForm';
 import { SessionProvider, SESSION_ENDED } from '@/lib/session';
 import { birthDateError, contactBody, contactError, detailsErrors, passwordError } from '@/lib/validation';
+import { anAccount, type Cookie, type Data } from './contract';
+
+type Me = Data<'/auth/me'>;
+type SignedIn = Cookie<Data<'/auth/login', 'post'>>;
+type SignedOut = Data<'/auth/logout', 'post'>;
+type Unread = Data<'/notifications/unread-count'>;
+const challenge: SignedIn = { mfa_required: true, mfa_challenge_id: 'c1', mfa_challenge_expires_at: '2026-12-08T00:05:00Z' };
+/** A sign-in that needs no code: the account, the device and whether two-step sign-in still has to be set up. */
+const signedInAs = (mfa: { setup_required: boolean; setup_url?: string | null }): SignedIn => ({ user: anAccount(), device_id: 'd1', mfa: { setup_url: null, ...mfa } });
 
 const router = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => router, usePathname: () => '/account' }));
@@ -27,10 +36,10 @@ const server = vi.hoisted(() => {
 });
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-const ok = (data: unknown, status = 200) => () => json(status, { success: true, data, meta: {}, message: null });
+const ok = <T = never,>(data: NoInfer<T>, status = 200) => () => json(status, { success: true, data, meta: {}, message: null });
 const fail = (status: number, message: string, errors: Record<string, string[]> = {}, code = 'ERROR') => () => json(status, { success: false, message, errors, code });
 
-const account = { id: 'u1', email: 'juan@example.test', mobile_masked: null, email_verified: true, mobile_verified: false, status: 'ACTIVE', locale: 'en', roles: ['PATIENT'], profile: { first_name: 'Juan', middle_name: null, last_name: 'Testpatient' } };
+const account = anAccount();
 
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const click = async (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
@@ -85,7 +94,7 @@ describe('sign in', () => {
   });
 
   it('asks for the second step and sends a recovery code as one', async () => {
-    server.routes['POST /auth/login'] = ok({ mfa_required: true, mfa_challenge_id: 'c1' });
+    server.routes['POST /auth/login'] = ok<SignedIn>(challenge);
     server.routes['POST /auth/mfa/verify'] = fail(422, 'The code is incorrect or has expired.', { code: ['The code is incorrect or has expired.'] });
     await mount(<SignInForm />);
     type('Email or mobile number', 'juan@example.test');
@@ -104,8 +113,8 @@ describe('sign in', () => {
   };
 
   it('closes the session of an account that still owes two-step setup', async () => {
-    server.routes['POST /auth/login'] = ok({ mfa: { setup_required: true, setup_url: null } });
-    server.routes['POST /auth/logout'] = ok(null);
+    server.routes['POST /auth/login'] = ok<SignedIn>(signedInAs({ setup_required: true, setup_url: null }));
+    server.routes['POST /auth/logout'] = ok<SignedOut>({});
     await mount(<SignInForm />);
     await signIn();
     expect(called('POST /auth/logout')).toHaveLength(1);
@@ -119,8 +128,8 @@ describe('sign in', () => {
     ['not an address', null],
     [null, null],
   ])('says where two-step sign-in is set up (%s)', async (setup_url, href) => {
-    server.routes['POST /auth/login'] = ok({ mfa: { setup_required: true, setup_url } });
-    server.routes['POST /auth/logout'] = ok(null);
+    server.routes['POST /auth/login'] = ok<SignedIn>(signedInAs({ setup_required: true, setup_url }));
+    server.routes['POST /auth/logout'] = ok<SignedOut>({});
     await mount(<SignInForm />);
     await signIn();
     const text = screen.getByRole('alert').textContent;
@@ -132,20 +141,20 @@ describe('sign in', () => {
   });
 
   it('says the session may still be open when that sign-out fails, and retries it', async () => {
-    server.routes['POST /auth/login'] = ok({ mfa: { setup_required: true } });
+    server.routes['POST /auth/login'] = ok<SignedIn>(signedInAs({ setup_required: true }));
     server.routes['POST /auth/logout'] = fail(500, 'boom');
     await mount(<SignInForm />);
     await signIn();
     expect(screen.getByText(/two-step sign-in set up first/)).toBeTruthy();
     expect(screen.getByText(/could not finish signing you out/)).toBeTruthy();
-    server.routes['POST /auth/logout'] = ok(null);
+    server.routes['POST /auth/logout'] = ok<SignedOut>({});
     await click('Try signing out again');
     expect(called('POST /auth/logout')).toHaveLength(2);
     expect(screen.queryByText(/could not finish signing you out/)).toBeNull();
   });
 
   it('sends an authenticator code typed with a space as a code', async () => {
-    server.routes['POST /auth/login'] = ok({ mfa_required: true, mfa_challenge_id: 'c1' });
+    server.routes['POST /auth/login'] = ok<SignedIn>(challenge);
     server.routes['POST /auth/mfa/verify'] = fail(419, 'CSRF token mismatch.');
     await mount(<SignInForm />);
     await signIn();
@@ -156,7 +165,7 @@ describe('sign in', () => {
   });
 
   it('says so when the browser does not keep the session', async () => {
-    server.routes['POST /auth/login'] = ok({ mfa: { setup_required: false } });
+    server.routes['POST /auth/login'] = ok<SignedIn>(signedInAs({ setup_required: false }));
     await mount(<SignInForm />);
     type('Email or mobile number', 'juan@example.test');
     type('Password', 'synthetic-pass-1');
@@ -169,7 +178,7 @@ describe('sign in', () => {
     delete server.routes['GET /auth/me'];
     await mount(<SignInForm />);
     expect(screen.getByRole('alert').textContent).toContain('could not reach');
-    server.routes['GET /auth/me'] = ok(account);
+    server.routes['GET /auth/me'] = ok<Me>(account);
     await click('Try again');
     expect(router.replace).toHaveBeenCalledWith('/account');
   });
@@ -185,8 +194,8 @@ describe('registration', () => {
   });
 
   it('returns to the first step when the verification has expired', async () => {
-    server.routes['POST /auth/otp'] = ok({ challenge_id: 'c1', channel: 'EMAIL', destination_masked: 'j***@example.test', expires_at: '2026-12-08T00:05:00Z' }, 202);
-    server.routes['POST /auth/otp/verify'] = ok({ verification_token: 'v'.repeat(64), expires_in_minutes: 10 });
+    server.routes['POST /auth/otp'] = ok<Data<'/auth/otp', 'post'>>({ challenge_id: 'c1', channel: 'EMAIL', destination_masked: 'j***@example.test', expires_at: '2026-12-08T00:05:00Z' }, 202);
+    server.routes['POST /auth/otp/verify'] = ok<Data<'/auth/otp/verify', 'post'>>({ verification_token: 'v'.repeat(64), expires_in_minutes: 10 });
     server.routes['POST /auth/register'] = fail(422, 'This verification has expired. Please request a new code.', { verification_token: ['This verification has expired. Please request a new code.'] });
     await mount(<RegisterForm />);
     type('Email or mobile number', 'juan@example.test');
@@ -219,7 +228,7 @@ describe('account shell', () => {
   });
 
   it('stays signed in, and says so, when sign-out fails', async () => {
-    server.routes['GET /auth/me'] = ok(account);
+    server.routes['GET /auth/me'] = ok<Me>(account);
     server.routes['POST /auth/logout'] = fail(500, 'boom', {}, 'SERVER_ERROR');
     await mount(shell);
     await click('Sign out');
@@ -229,8 +238,8 @@ describe('account shell', () => {
   });
 
   it('signs out when the server confirms', async () => {
-    server.routes['GET /auth/me'] = ok(account);
-    server.routes['POST /auth/logout'] = ok(null);
+    server.routes['GET /auth/me'] = ok<Me>(account);
+    server.routes['POST /auth/logout'] = ok<SignedOut>({});
     await mount(shell);
     await click('Sign out');
     expect(router.replace).toHaveBeenCalledWith('/sign-in');
@@ -238,7 +247,7 @@ describe('account shell', () => {
   });
 
   it('keeps the page on a passing error but drops it when the session has ended', async () => {
-    server.routes['GET /auth/me'] = ok(account);
+    server.routes['GET /auth/me'] = ok<Me>(account);
     await mount(<><SignInForm />{shell}</>);
     delete server.routes['GET /auth/me'];
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
@@ -251,13 +260,13 @@ describe('account shell', () => {
 });
 
 describe('two windows and the unread count', () => {
-  const inbox = () => ({ 'GET /notifications/unread-count': ok({ unread_count: 2 }) });
+  const inbox = () => ({ 'GET /notifications/unread-count': ok<Unread>({ unread_count: 2 }) });
 
   it('drops what it shows when another window signs in as someone else', async () => {
-    server.routes = { 'GET /auth/me': ok(account) };
+    server.routes = { 'GET /auth/me': ok<Me>(account) };
     await mount(<AccountShell><ProfileSummary /></AccountShell>);
     expect(screen.getByText('Juan Testpatient')).toBeTruthy();
-    server.routes = { 'GET /auth/me': ok({ ...account, id: 'u2', profile: { first_name: 'Maria', middle_name: null, last_name: 'Testpatient' } }) };
+    server.routes = { 'GET /auth/me': ok<Me>({ ...account, id: 'u2', profile: { first_name: 'Maria', middle_name: null, last_name: 'Testpatient' } }) };
     const other = new BroadcastChannel('mediconnect-session');
     await act(async () => { other.postMessage('changed'); await new Promise((r) => setTimeout(r, 50)); });
     other.close();
@@ -266,7 +275,7 @@ describe('two windows and the unread count', () => {
   });
 
   it('tells other windows when it signs out, and checks again when its window gets focus', async () => {
-    server.routes = { 'GET /auth/me': ok(account), 'POST /auth/logout': ok(null) };
+    server.routes = { 'GET /auth/me': ok<Me>(account), 'POST /auth/logout': ok<SignedOut>({}) };
     const heard: unknown[] = [];
     const other = new BroadcastChannel('mediconnect-session');
     other.onmessage = (e) => heard.push(e.data);
@@ -283,7 +292,7 @@ describe('two windows and the unread count', () => {
   it('checks the session when the count is refused', async () => {
     let signedIn = true;
     server.routes = {
-      'GET /auth/me': () => (signedIn ? ok(account) : fail(401, 'Unauthenticated.'))(),
+      'GET /auth/me': () => (signedIn ? ok<Me>(account) : fail(401, 'Unauthenticated.'))(),
       'GET /notifications/unread-count': () => { signedIn = false; return fail(401, 'Unauthenticated.')(); },
     };
     await mount(<AccountShell><ProfileSummary /></AccountShell>);
@@ -292,7 +301,7 @@ describe('two windows and the unread count', () => {
   });
 
   it('shows the count in the navigation', async () => {
-    server.routes = { 'GET /auth/me': ok(account), ...inbox() };
+    server.routes = { 'GET /auth/me': ok<Me>(account), ...inbox() };
     await mount(<AccountShell><ProfileSummary /></AccountShell>);
     expect(await screen.findByRole('link', { name: 'Notifications (2 unread)' })).toBeTruthy();
   });

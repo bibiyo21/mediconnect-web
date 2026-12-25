@@ -10,14 +10,16 @@ vi.mock('@/lib/session', () => ({ useSession: () => session, REQUEST_TIMEOUT_MS:
 const api = vi.hoisted(() => ({ getPage: vi.fn(), postNotification: vi.fn() }));
 vi.mock('@/lib/api', async (original) => ({ ...(await original<typeof import('@/lib/api')>()), ...api }));
 
-const note = (id: string, extra: object = {}) => ({ id, type: 'appointments.confirmed', title: `Title ${id}`, body: 'Open the app for details.', data: { appointment_id: `v-${id}` }, read_at: null, created_at: '2026-12-22T01:00:00Z', ...extra });
-const page = (data: object[], nextCursor: string | null = null, unreadCount: number | null = 2) => ({ data, nextCursor, unreadCount });
+type Note = Schema<'NotificationResource'>;
+const note = (id: string, extra: Partial<Note> = {}): Note => ({ id, type: 'appointments.confirmed', title: `Title ${id}`, body: 'Open the app for details.', data: { appointment_id: `v-${id}` }, read_at: null, created_at: '2026-12-22T01:00:00Z', ...extra });
+const page = (data: Note[], nextCursor: string | null = null, unreadCount: number | null = 2) => ({ data, nextCursor, unreadCount });
 const set = vi.fn();
 const marked = (id: string, unreadCount: number) => ({ data: { ...note(id), read_at: '2026-12-22T02:00:00Z' }, unreadCount });
 const later = <T,>() => { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const mark = (id: string) => screen.getByRole('button', { name: new RegExp(`^Mark as read: Title ${id},`) });
 const backToTab = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
 import { ApiError } from '@/lib/api';
+import type { Data, Schema } from './contract';
 const show = () => render(<UnreadContext.Provider value={{ count: 2, set }}><NotificationList /></UnreadContext.Provider>);
 
 beforeEach(() => vi.clearAllMocks());
@@ -176,7 +178,7 @@ describe('NotificationList', () => {
 
   it('marks everything up to the newest seen notice, and fetches what is newer', async () => {
     api.getPage.mockResolvedValueOnce(page([note('b'), note('a')])).mockResolvedValue(page([note('new'), note('b', { read_at: 'x' }), note('a', { read_at: 'x' })], null, 1));
-    api.postNotification.mockResolvedValue({ data: { unread_count: 1 }, unreadCount: null });
+    api.postNotification.mockResolvedValue({ data: { unread_count: 1 } satisfies Data<'/notifications/read-all', 'post'>, unreadCount: null });
     show();
     await screen.findByText('Title a');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' })); });
@@ -194,7 +196,7 @@ describe('NotificationList', () => {
     await screen.findByText('Title a');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' })); });
     await backToTab();
-    await act(async () => { answer.resolve({ data: { unread_count: 1 }, unreadCount: null }); });
+    await act(async () => { answer.resolve({ data: { unread_count: 1 } satisfies Data<'/notifications/read-all', 'post'>, unreadCount: null }); });
     expect(screen.getAllByRole('button', { name: /^Mark as read/ })).toEqual([mark('new')]);
   });
 });

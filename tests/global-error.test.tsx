@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import GlobalError from '@/app/global-error';
 import { patch } from '@/lib/api';
 import { SessionProvider, useSession } from '@/lib/session';
+import { anAccount } from './contract';
 
 class Boundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
@@ -48,7 +49,7 @@ const save = () => {
 beforeEach(() => {
   requests = [];
   vi.stubGlobal('fetch', (url: string, init?: RequestInit) => new Promise((resolve, reject) => {
-    requests.push({ url, method: init?.method ?? 'GET', answer: () => resolve(new Response(JSON.stringify({ data: { id: 'ana' } }))) });
+    requests.push({ url, method: init?.method ?? 'GET', answer: () => resolve(new Response(JSON.stringify({ data: anAccount({ id: 'ana' }) }))) });
     init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
   }));
   // React reports the caught error and the page's own <html> inside the test's container.

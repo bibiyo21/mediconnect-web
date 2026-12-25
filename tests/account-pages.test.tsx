@@ -6,12 +6,19 @@ import { FamilyMembers } from '@/components/patient/FamilyMembers';
 import { PhoneAlerts } from '@/components/patient/PhoneAlerts';
 import { ProfileForm } from '@/components/patient/ProfileForm';
 import { afterSignIn } from '@/lib/next';
+import { aProfile, type Data, type Schema } from './contract';
+
+type Profile = Data<'/patients/me'>;
+type Devices = Data<'/auth/devices'>;
+type Preferences = Data<'/notifications/preferences'>;
+type Dependent = Schema<'DependentResource'>;
+type Removed = Data<'/patients/me/dependents/{dependentId}', 'delete'>;
 
 const session = vi.hoisted(() => ({ account: { id: 'u1', roles: ['PATIENT'] }, refresh: vi.fn(), endSession: vi.fn() }));
 vi.mock('@/lib/session', () => ({ useSession: () => session, REQUEST_TIMEOUT_MS: 10_000 }));
 
 type Reply = [number, object] | 'network';
-const ok = (data: unknown, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
+const ok = <T = never,>(data: NoInfer<T>, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
 const refuse = (status: number, message: string, errors: Record<string, string[]> = {}): Reply => [status, { success: false, code: 'ERROR', message, errors }];
 
 let routes: Record<string, Reply[]>;
@@ -42,12 +49,12 @@ const type = (label: string | RegExp, value: string) => fireEvent.change(screen.
 const press = async (name: string | RegExp) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
 const show = async (node: React.ReactNode) => act(async () => { render(node); });
 
-const profile = { id: 'p1', first_name: 'Juan', middle_name: null, last_name: 'Testpatient', date_of_birth: '1990-05-17', sex: 'UNKNOWN', preferred_language: 'en', emergency_contact: null, address: null };
+const profile = aProfile({ date_of_birth: '1990-05-17', sex: 'UNKNOWN' });
 
 describe('edit profile', () => {
   it('sends the changed details and leaves what the form cannot show', async () => {
-    routes['GET /patients/me'] = [ok(profile)];
-    routes['PATCH /patients/me'] = [ok({ ...profile, first_name: 'Juanito' })];
+    routes['GET /patients/me'] = [ok<Profile>(profile)];
+    routes['PATCH /patients/me'] = [ok<Profile>({ ...profile, first_name: 'Juanito' })];
     await show(<ProfileForm />);
     type('First name', 'Juanito');
     await press('Save changes');
@@ -58,7 +65,7 @@ describe('edit profile', () => {
   });
 
   it('asks for the rest of a half-filled contact or address before sending', async () => {
-    routes['GET /patients/me'] = [ok(profile)];
+    routes['GET /patients/me'] = [ok<Profile>(profile)];
     await show(<ProfileForm />);
     type('Contact name', 'Maria');
     type('City or municipality', 'Makati');
@@ -69,7 +76,7 @@ describe('edit profile', () => {
   });
 
   it('shows the server’s field message, and says when the account has no profile', async () => {
-    routes['GET /patients/me'] = [ok(profile)];
+    routes['GET /patients/me'] = [ok<Profile>(profile)];
     routes['PATCH /patients/me'] = [refuse(422, 'Validation failed', { 'address.postal_code': ['Enter a 4-digit postal code.'] })];
     await show(<ProfileForm />);
     await press('Save changes');
@@ -81,12 +88,12 @@ describe('edit profile', () => {
   });
 });
 
-const device = (id: string, extra: object = {}) => ({ id, platform: 'ANDROID', device_name: `Phone ${id}`, app_version: null, last_seen_at: '2026-12-20T01:00:00Z', created_at: null, current: false, ...extra });
+const device = (id: string, extra: Partial<Schema<'DeviceResource'>> = {}): Schema<'DeviceResource'> => ({ id, platform: 'ANDROID', device_name: `Phone ${id}`, app_version: null, last_seen_at: '2026-12-20T01:00:00Z', created_at: null, current: false, ...extra });
 
 describe('signed-in devices', () => {
   it('signs a device out only after a confirmation, and never offers it for this one', async () => {
-    routes['GET /auth/devices'] = [ok([device('d1'), device('d2', { current: true, platform: 'WEB', device_name: null })]), ok([])];
-    routes['DELETE /auth/devices/d1'] = [ok(null)];
+    routes['GET /auth/devices'] = [ok<Devices>([device('d1'), device('d2', { current: true, platform: 'WEB', device_name: null })]), ok<Devices>([])];
+    routes['DELETE /auth/devices/d1'] = [ok<Data<'/auth/devices/{deviceId}', 'delete'>>({})];
     await show(<DeviceList />);
     expect(screen.getByText('This browser')).toBeTruthy();
     expect(screen.getAllByRole('button')).toHaveLength(1);
@@ -99,7 +106,7 @@ describe('signed-in devices', () => {
   });
 
   it('checks the session when refused, and offers a retry', async () => {
-    routes['GET /auth/devices'] = [refuse(401, 'Unauthenticated.'), ok([device('d1')])];
+    routes['GET /auth/devices'] = [refuse(401, 'Unauthenticated.'), ok<Devices>([device('d1')])];
     await show(<DeviceList />);
     expect(session.refresh).toHaveBeenCalled();
     await press('Try again');
@@ -108,11 +115,11 @@ describe('signed-in devices', () => {
 });
 
 describe('phone alerts', () => {
-  const push = { walk_in_doctor_checked_out: true, walk_in_cancelled: true, walk_in_transferred: true };
+  const push: Preferences['push'] = { walk_in_doctor_checked_out: true, walk_in_cancelled: true, walk_in_transferred: true };
 
   it('sends every group, and says it saved', async () => {
-    routes['GET /notifications/preferences'] = [ok({ push })];
-    routes['PUT /notifications/preferences'] = [ok({ push: { ...push, walk_in_cancelled: false } })];
+    routes['GET /notifications/preferences'] = [ok<Preferences>({ push })];
+    routes['PUT /notifications/preferences'] = [ok<Preferences>({ push: { ...push, walk_in_cancelled: false } })];
     await show(<PhoneAlerts />);
     await act(async () => { fireEvent.click(screen.getByLabelText('Your walk-in place was cancelled')); });
     await press('Save settings');
@@ -137,7 +144,7 @@ describe('delete account', () => {
   });
 
   it('ends the session with the date once the server accepts', async () => {
-    routes[PATH] = [ok({ deletion_scheduled_for: '2027-01-22T00:00:00Z' }, 202)];
+    routes[PATH] = [ok<Data<'/auth/account/deletion-request', 'post'>>({ deletion_scheduled_for: '2027-01-22T00:00:00Z' }, 202)];
     await show(<DeleteAccount />);
     await submit();
     expect(sent(PATH)[0].body).toEqual({ current_password: 'synthetic-pass-1', receipt: expect.stringMatching(/^[0-9a-f-]{36}$/) });
@@ -163,7 +170,7 @@ describe('delete account', () => {
   });
 });
 
-const child = { id: 'k1', first_name: 'Ana', middle_name: null, last_name: 'Testpatient', date_of_birth: '2018-05-17', sex: null, relationship: 'CHILD', authorized_at: null };
+const child: Dependent = { id: 'k1', first_name: 'Ana', middle_name: null, last_name: 'Testpatient', date_of_birth: '2018-05-17', sex: null, relationship: 'CHILD', authorized_at: null };
 const LIST = 'GET /patients/me/dependents';
 const ADD = 'POST /patients/me/dependents';
 
@@ -176,7 +183,7 @@ const fill = () => {
 
 describe('family members', () => {
   it('will not add without the guardian confirmation', async () => {
-    routes[LIST] = [ok([])];
+    routes[LIST] = [ok<Dependent[]>([])];
     await show(<FamilyMembers />);
     expect(screen.getByText('You have not added any family members yet.')).toBeTruthy();
     await press('Add a family member');
@@ -187,8 +194,8 @@ describe('family members', () => {
   });
 
   it('retries a lost add with the same key and the same values', async () => {
-    routes[LIST] = [ok([]), ok([]), ok([child])];
-    routes[ADD] = ['network', ok(child, 201)];
+    routes[LIST] = [ok<Dependent[]>([]), ok<Dependent[]>([]), ok<Dependent[]>([child])];
+    routes[ADD] = ['network', ok<Dependent>(child, 201)];
     await show(<FamilyMembers />);
     await press('Add a family member');
     fill();
@@ -205,9 +212,9 @@ describe('family members', () => {
   });
 
   it('edits and removes, each only on request', async () => {
-    routes[LIST] = [ok([child])];
-    routes['PATCH /patients/me/dependents/k1'] = [ok(child)];
-    routes['DELETE /patients/me/dependents/k1'] = [ok(null)];
+    routes[LIST] = [ok<Dependent[]>([child])];
+    routes['PATCH /patients/me/dependents/k1'] = [ok<Dependent>(child)];
+    routes['DELETE /patients/me/dependents/k1'] = [ok<Removed>({})];
     await show(<FamilyMembers />);
     await press(/^Edit ?Ana Testpatient$/);
     type('First name', 'Anna');
@@ -228,7 +235,7 @@ describe('return after sign-in', () => {
   });
 });
 
-const bea = { id: 'k1', first_name: 'Ana', middle_name: null, last_name: 'Testpatient', date_of_birth: '2018-05-17', sex: null, relationship: 'CHILD', authorized_at: '2026-12-01T00:00:00Z' };
+const bea: Dependent = { id: 'k1', first_name: 'Ana', middle_name: null, last_name: 'Testpatient', date_of_birth: '2018-05-17', sex: null, relationship: 'CHILD', authorized_at: '2026-12-01T00:00:00Z' };
 const fillBea = () => {
   type('First name', 'Bea');
   type('Last name', 'Testpatient');
@@ -239,8 +246,8 @@ const fillBea = () => {
 
 describe('review-6w7', () => {
   it('keeps the family form and its retry key when the add and the list both fail (m-3)', async () => {
-    routes['GET /patients/me/dependents'] = [ok([]), 'network'];
-    routes['POST /patients/me/dependents'] = ['network', ok(bea, 201)];
+    routes['GET /patients/me/dependents'] = [ok<Dependent[]>([]), 'network'];
+    routes['POST /patients/me/dependents'] = ['network', ok<Dependent>(bea, 201)];
     await show(<FamilyMembers />);
     await press('Add a family member');
     fillBea();
@@ -252,7 +259,7 @@ describe('review-6w7', () => {
   });
 
   it('refuses a birth date in the future without sending (m-5)', async () => {
-    routes['GET /patients/me/dependents'] = [ok([])];
+    routes['GET /patients/me/dependents'] = [ok<Dependent[]>([])];
     await show(<FamilyMembers />);
     await press('Add a family member');
     fillBea();
@@ -263,7 +270,7 @@ describe('review-6w7', () => {
   });
 
   it('says when removing a family member fails, and returns the keyboard to the page (m-5, n-3)', async () => {
-    routes['GET /patients/me/dependents'] = [ok([bea])];
+    routes['GET /patients/me/dependents'] = [ok<Dependent[]>([bea])];
     routes['DELETE /patients/me/dependents/k1'] = [refuse(422, 'They cannot be removed yet.')];
     await show(<FamilyMembers />);
     await press(/^Remove/);
@@ -282,7 +289,7 @@ describe('review-6w7', () => {
   });
 
   it('asks for the birth date instead of saying a cleared one was saved (n-1)', async () => {
-    routes['GET /patients/me'] = [ok(profile)];
+    routes['GET /patients/me'] = [ok<Profile>(profile)];
     await show(<ProfileForm />);
     type('Date of birth', '');
     await press('Save changes');

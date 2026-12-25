@@ -6,16 +6,21 @@ import { DeleteAccount } from '@/components/patient/DeleteAccount';
 import { SignInForm } from '@/components/patient/SignInForm';
 import { get, post } from '@/lib/api';
 import { MOVED_ACCOUNT, REQUEST_TIMEOUT_MS, SessionProvider, SESSION_ENDED, useSession } from '@/lib/session';
+import { aProfile, anAccount, type Data } from './contract';
+
+type SignedOut = Data<'/auth/logout', 'post'>;
+type Unread = Data<'/notifications/unread-count'>;
+type Status = Data<'/auth/account/deletion-status', 'post'>;
 
 /** review-6w10. The real provider, API code and screens over a fake server. Synthetic data only. */
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }), usePathname: () => '/account/delete' }));
 
 type Reply = { status: number; body: unknown } | 'network' | 'never';
-const ok = (data: unknown): Reply => ({ status: 200, body: { success: true, data, meta: {} } });
+const ok = <T = never,>(data: NoInfer<T>): Reply => ({ status: 200, body: { success: true, data, meta: {} } });
 const refuse = (status: number, errors: Record<string, string[]> = {}, message = 'Refused.'): Reply => ({ status, body: { success: false, message, errors } });
 const SUSPENDED = 'This account is not active. Please contact support.';
 const DOWN = refuse(500);
-const me = (id: string) => ok({ id });
+const me = (id: string) => ok<Data<'/auth/me'>>(anAccount({ id }));
 const DELETE = 'POST /auth/account/deletion-request';
 const STATUS = 'POST /auth/account/deletion-status';
 
@@ -29,7 +34,7 @@ let store: typeof import('@/lib/deletion') | null = null;
 beforeEach(async () => {
   calls = [];
   csrf = async () => {};
-  routes = { 'GET /auth/me': me('ana'), 'POST /auth/logout': ok(null), 'PATCH /patients/me': ok({}), 'GET /notifications/unread-count': ok({ unread_count: 0 }) };
+  routes = { 'GET /auth/me': me('ana'), 'POST /auth/logout': ok<SignedOut>({}), 'PATCH /patients/me': ok<Data<'/patients/me', 'patch'>>(aProfile()), 'GET /notifications/unread-count': ok<Unread>({ unread_count: 0 }) };
   // Not there before the fix.
   store = await import('@/lib/deletion').catch(() => null);
   store?.forgetDeletion();
@@ -85,7 +90,7 @@ describe('a received deletion never ends in "please sign in again" (m-1)', () =>
   };
 
   it('asks once about the open request and says the date', async () => {
-    await endWhileOpen(ok({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' }));
+    await endWhileOpen(ok<Status>({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' }));
     await comeBack();
     expect(sent(STATUS)).toHaveLength(1);
     expect(notice()).toContain('Jan 22, 2027');
@@ -93,7 +98,7 @@ describe('a received deletion never ends in "please sign in again" (m-1)', () =>
   });
 
   it('without a yes says it could not confirm, on every later check too', async () => {
-    await endWhileOpen(ok({ received: false, deletion_scheduled_for: null }));
+    await endWhileOpen(ok<Status>({ received: false, deletion_scheduled_for: null }));
     await act_(() => document.dispatchEvent(new Event('visibilitychange')));
     expect(sent(STATUS)).toHaveLength(1);
     expect(notice()).toContain('We could not confirm that your deletion request was received.');
@@ -312,13 +317,13 @@ describe('rules that had no test (m-5, n-2)', () => {
     await askToDelete();
     routes['GET /auth/me'] = me('ben');
     await comeBack();
-    await act_(() => answer(ok({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' })));
+    await act_(() => answer(ok<Status>({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' })));
     expect(session.status).toBe('signedIn');
     expect(notice()).toBe('');
   });
 
   it('clears the notice at sign-out', async () => {
-    routes['POST /auth/logout'] = ok(null);
+    routes['POST /auth/logout'] = ok<SignedOut>({});
     await mount();
     routes['GET /auth/me'] = me('ben');
     routes['PATCH /patients/me'] = { status: 409, body: { success: false, code: 'ACCOUNT_CHANGED', message: 'Changed.' } };
@@ -331,7 +336,7 @@ describe('rules that had no test (m-5, n-2)', () => {
   });
 
   it('takes the unread number away when it can no longer be read', async () => {
-    routes['GET /notifications/unread-count'] = ok({ unread_count: 4 });
+    routes['GET /notifications/unread-count'] = ok<Unread>({ unread_count: 4 });
     await mount(<AccountShell><p>page</p></AccountShell>);
     expect(screen.getByRole('link', { name: 'Notifications (4 unread)' })).toBeTruthy();
     routes['GET /notifications/unread-count'] = DOWN;

@@ -11,8 +11,10 @@ vi.mock('next/navigation', () => ({ useRouter: () => router, usePathname: () => 
 
 /** null: signed in. Otherwise the 401 the server gives, and whether it is the API's own envelope. */
 let refusal: { code: string; envelope: boolean } | null;
+import { anAccount, type Cookie, type Data } from './contract';
+
 /** What POST /auth/login answers with `data`, when a test signs in. */
-let login: object | null;
+let login: Cookie<Data<'/auth/login', 'post'>> | null;
 let session: ReturnType<typeof useSession>;
 
 beforeEach(() => {
@@ -26,7 +28,7 @@ beforeEach(() => {
     if (login && /\/auth\/(login|logout)$/.test(url)) return new Response(JSON.stringify({ success: true, data: login }), { status: 200 });
     return refusal
       ? new Response(JSON.stringify({ ...(refusal.envelope ? { success: false } : {}), message: 'No.', code: refusal.code }), { status: 401 })
-      : new Response(JSON.stringify({ data: { id: 'u1', unread_count: 0 } }), { status: 200 });
+      : new Response(JSON.stringify({ data: { ...anAccount(), ...({ unread_count: 0 } satisfies Data<'/notifications/unread-count'>) } }), { status: 200 });
   });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -74,7 +76,7 @@ describe('why a session that owes two-step sign-in is at the sign-in page', () =
   it('is gone once the server accepts a sign-in, one that still owes setup included (B-1)', async () => {
     refusal = owes;
     await act(async () => { render(<SessionProvider><Probe /><SignInForm /></SessionProvider>); });
-    login = { device_id: 'd1', mfa: { setup_required: true, setup_url: null } };
+    login = { user: anAccount(), device_id: 'd1', mfa: { setup_required: true, setup_url: null } };
     fireEvent.change(screen.getByLabelText('Email or mobile number'), { target: { value: 'juan.testpatient@example.test' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign in' })); });

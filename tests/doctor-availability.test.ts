@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDoctorAvailability } from '@/lib/directory';
+import type { Schema } from './contract';
 
 const ID = '01a1ed01-0000-7000-8000-00000000d001';
-const goodSlot = { slot_id: 's', starts_at: '2026-11-24T01:00:00Z', ends_at: '2026-11-24T01:20:00Z', local_date: '2026-11-24', timezone: 'Asia/Manila', clinic_location_id: 'l', doctor_service_id: 'd', service_name: 'Consultation', consultation_type: 'IN_PERSON' };
+const goodSlot: Schema<'AvailabilitySlotResource'> = { slot_id: 's', starts_at: '2026-11-24T01:00:00Z', ends_at: '2026-11-24T01:20:00Z', local_date: '2026-11-24', timezone: 'Asia/Manila', clinic_location_id: 'l', doctor_service_id: 'd', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm' };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 describe('getDoctorAvailability', () => {

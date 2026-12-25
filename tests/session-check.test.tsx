@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RegisterForm } from '@/components/patient/RegisterForm';
 import { SignInForm } from '@/components/patient/SignInForm';
 import { REQUEST_TIMEOUT_MS, SessionProvider, useSession } from '@/lib/session';
+import { anAccount } from './contract';
 
 /** Every request hangs until the test answers it or its signal aborts it. */
 let requests: { url: string; signal: AbortSignal | null | undefined; answer: (status: number) => void }[];
@@ -21,7 +22,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn(), push: 
 beforeEach(() => {
   requests = [];
   vi.stubGlobal('fetch', (url: string, init?: RequestInit) => new Promise((resolve, reject) => {
-    requests.push({ url, signal: init?.signal, answer: (status) => resolve(new Response(JSON.stringify({ data: { id: 'u1' } }), { status })) });
+    requests.push({ url, signal: init?.signal, answer: (status) => resolve(new Response(JSON.stringify({ data: anAccount() }), { status })) });
     init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
   }));
 });

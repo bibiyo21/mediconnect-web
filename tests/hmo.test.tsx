@@ -7,6 +7,21 @@ import { cardBlocked, type Membership, COVERAGE_TEXT, moveNote, offersSelfPay, t
 import { afterSignIn } from '@/lib/next';
 import { apiQuery, emptyFilters, filtersFromParams, pageUrl } from '@/lib/search';
 import { SessionProvider } from '@/lib/session';
+import { aProfile, anAccount, type Card, type Data, type Schema } from './contract';
+
+type Detail = Data<'/appointments/{id}'>;
+type Times = Data<'/doctors/{doctorId}/availability'>;
+type Held = Data<'/availability/holds', 'post'>;
+type Booked = Data<'/appointments', 'post'>;
+type Moved = Data<'/appointments/{id}/reschedule', 'post'>;
+type Agreed = Data<'/hmos/coverage-checks/{id}/self-pay-consent', 'post'>;
+type Dependents = Data<'/patients/me/dependents'>;
+type Saved = Card;
+type Matched = Data<'/hmos/match', 'post'>;
+type Submitted = Data<'/hmos/submissions', 'post'>;
+type Found = Data<'/search/hmos'>;
+const normalized = { name: 'new care', match_key: 'newcare' };
+type Released = Data<'/availability/holds/{reservationId}', 'delete'>;
 
 const SLOT = '01a1ed01-0000-7000-8000-0000000005a1';
 const HMO = '01a1ed01-0000-7000-8000-0000000000b1';
@@ -16,27 +31,29 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(`slot=${SLOT}`),
 }));
 
+const candidate: Matched['candidates'][number] = { hmo_id: HMO, name: 'Test HMO', level: 1, score: 100, band: 'EXACT', reason: 'Same name', regulator_not_listed: false };
+
 const soon = new Date(Date.now() + 2 * 86400_000).toISOString();
-const slot = { slot_id: SLOT, starts_at: soon, ends_at: soon, local_date: soon.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
-const card = { id: 'card1', patient_profile_id: 'p1', hmo: { id: HMO, name: 'Test HMO', listed: true }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: 'Juan Testpatient', relationship_to_principal: null, principal_member_id: null, valid_from: null, valid_until: null as string | null, expired: false, verification_status: 'UNVERIFIED', coverage_requires_manual_confirmation: true };
+const slot: Schema<'AvailabilitySlotResource'> = { slot_id: SLOT, starts_at: soon, ends_at: soon, local_date: soon.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
+const card: Card = { id: 'card1', patient_profile_id: 'p1', hmo: { id: HMO, name: 'Test HMO', listed: true, regulator_not_listed: false }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: 'Juan Testpatient', relationship_to_principal: null, principal_member_id: null, valid_from: null, valid_until: null, expired: false, verification_status: 'UNVERIFIED', coverage_requires_manual_confirmation: true };
 const coverage: Coverage = { id: 'cov1', status: 'PENDING', loa_required: false, checked_at: null, self_pay_consented: false, blocking_reason: null };
-const appointment = { id: 'a1', reference_code: 'MCTEST2345', status: 'CONFIRMED', consultation_type: 'IN_PERSON', starts_at: soon, ends_at: soon, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'HMO', fee: { amount: 70000, currency: 'PHP' }, hold_expires_at: null, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], reschedule_proposal: null, allowed_actions: ['cancel'], doctor_service_mode_id: 'm1', coverage };
+const appointment: Detail = { id: 'a1', reference_code: 'MCTEST2345', status: 'CONFIRMED', consultation_type: 'IN_PERSON', starts_at: soon, ends_at: soon, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'HMO', fee: { amount: 70000, currency: 'PHP' }, hold_expires_at: null, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], reschedule_proposal: null, has_open_reschedule_proposal: false, clinic_payment: null, allowed_actions: ['cancel'], doctor_service_mode_id: 'm1', coverage };
 
 type Reply = [number, object];
-const ok = (data: unknown, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
+const ok = <T = never,>(data: NoInfer<T>, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
 let routes: Record<string, Reply>;
 let calls: { route: string; body: unknown }[];
 
 beforeEach(() => {
   calls = [];
   routes = {
-    'GET /auth/me': ok({ id: 'u1' }),
-    'GET /patients/me': ok({ id: 'p1' }),
-    'GET /patients/me/dependents': ok([]),
-    'GET /patients/me/hmo-memberships': ok([card, { ...card, id: 'card2', membership_number_masked: '••••9999', valid_until: '2020-01-01' }]),
-    'GET /doctors/d1/availability': ok([slot]),
-    'GET /search/hmos': ok([{ id: HMO, name: 'Test HMO', organization_type: 'HMO' }]),
-    [`GET /hmos/${HMO}/plans`]: ok([]),
+    'GET /auth/me': ok<Data<'/auth/me'>>(anAccount()),
+    'GET /patients/me': ok<Data<'/patients/me'>>(aProfile()),
+    'GET /patients/me/dependents': ok<Dependents>([]),
+    'GET /patients/me/hmo-memberships': ok<Card[]>([card, { ...card, id: 'card2', membership_number_masked: '••••9999', valid_until: '2020-01-01' }]),
+    'GET /doctors/d1/availability': ok<Times>([slot]),
+    'GET /search/hmos': ok<Found>([{ id: HMO, name: 'Test HMO', organization_type: 'HMO', regulator_not_listed: false }]),
+    [`GET /hmos/${HMO}/plans`]: ok<Data<'/hmos/{id}/plans'>>([]),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init: RequestInit = {}) => {
     const path = new URL(url).pathname.replace('/api/v1', '');
@@ -75,7 +92,7 @@ describe('HMO helpers', () => {
   });
 
   it('calls only a rejected name "not on our list" (gate m-11)', () => {
-    const unlisted = (status: string, pending_review: boolean) => cardBlocked({ ...card, hmo: null, submission: { id: 's', submitted_name: 'New Care', status, pending_review } } as unknown as Parameters<typeof cardBlocked>[0], '2027-01-01');
+    const unlisted = (status: string, pending_review: boolean) => cardBlocked({ ...card, hmo: null, submission: { id: 's', submitted_name: 'New Care', status, pending_review } } satisfies Card as Membership, '2027-01-01');
     expect(unlisted('PENDING_REVIEW', true)).toBe('its HMO is not on our list yet');
     expect(unlisted('REJECTED', false)).toBe('its HMO is not on our list');
     expect(unlisted('RESOLVED_TO_EXISTING', false)).toBe('it is already saved under the listed HMO');
@@ -99,8 +116,8 @@ describe('HMO helpers', () => {
 
 describe('booking with an HMO', () => {
   it('sends the chosen usable card and says coverage is not confirmed', async () => {
-    routes['POST /availability/holds'] = ok({ reservation_id: 'r1', slot_id: SLOT, starts_at: soon, ends_at: soon, expires_at: soon }, 201);
-    routes['POST /appointments'] = ok(appointment, 201);
+    routes['POST /availability/holds'] = ok<Held>({ reservation_id: 'r1', slot_id: SLOT, starts_at: soon, ends_at: soon, expires_at: soon }, 201);
+    routes['POST /appointments'] = ok<Booked>(appointment, 201);
     inSession(<BookingFlow doctorId="d1" doctorName="Dr. Test" services={[{ id: 'sv1', name: 'Consultation', minutes: 20, fee: '₱700.00' }]} locations={[{ id: 'l1', label: 'Test Clinic' }]} />);
     await press('Hold this time');
     fireEvent.click(await screen.findByRole('radio', { name: 'Use an HMO card' }));
@@ -120,8 +137,8 @@ describe('booking with an HMO', () => {
 
 describe('coverage on the appointment', () => {
   it('words a proposed time on an HMO visit with a fee without calling it free (M-2)', async () => {
-    const reschedule_proposal = { id: 'rp1', proposed_by: 'CLINIC', starts_at: soon, ends_at: soon, expires_at: soon, free_cancel_until_if_accepted: null };
-    routes['GET /appointments/a1'] = ok({ ...appointment, reschedule_proposal, allowed_actions: ['accept_reschedule', 'decline_reschedule'] });
+    const reschedule_proposal: NonNullable<Detail['reschedule_proposal']> = { id: 'rp1', proposed_by: 'CLINIC', starts_at: soon, ends_at: soon, expires_at: soon, free_cancel_until_if_accepted: null };
+    routes['GET /appointments/a1'] = ok<Detail>({ ...appointment, reschedule_proposal, allowed_actions: ['accept_reschedule', 'decline_reschedule'] });
     inSession(<AppointmentView id="a1" />);
     await screen.findByRole('heading', { name: 'The clinic proposed a new time' });
     expect(screen.getByText(/check your HMO coverage again/)).toBeTruthy();
@@ -130,22 +147,22 @@ describe('coverage on the appointment', () => {
 
   it('drops the old agreement and tick once a move reopens the check (M-3)', async () => {
     const rejected = { ...coverage, status: 'REJECTED' as const };
-    routes['GET /appointments/a1'] = ok({ ...appointment, coverage: rejected });
-    routes['POST /hmos/coverage-checks/cov1/self-pay-consent'] = ok({ appointment_id: 'a1' });
+    routes['GET /appointments/a1'] = ok<Detail>({ ...appointment, coverage: rejected });
+    routes['POST /hmos/coverage-checks/cov1/self-pay-consent'] = ok<Agreed>({ appointment_id: 'a1' });
     inSession(<AppointmentView id="a1" />);
     fireEvent.click(await screen.findByRole('checkbox', { name: /I agree to pay/ }));
-    routes['GET /appointments/a1'] = ok({ ...appointment, coverage: { ...rejected, self_pay_consented: true } });
+    routes['GET /appointments/a1'] = ok<Detail>({ ...appointment, coverage: { ...rejected, self_pay_consented: true } });
     await press('Pay the fee myself');
     await screen.findByText('You agreed to pay the fee yourself.');
     // The visit moves: the consent is cleared, then the clinic rejects again. Opening Cancel rereads the visit.
-    routes['GET /appointments/a1'] = ok({ ...appointment, starts_at: new Date(Date.parse(soon) + 3600_000).toISOString(), coverage: rejected });
+    routes['GET /appointments/a1'] = ok<Detail>({ ...appointment, starts_at: new Date(Date.parse(soon) + 3600_000).toISOString(), coverage: rejected });
     await press('Cancel appointment');
     expect(await screen.findByRole('checkbox', { name: /I agree to pay/ })).toHaveProperty('checked', false);
     expect(screen.queryByText('You agreed to pay the fee yourself.')).toBeNull();
   });
 
   it('shows what the clinic recorded as paid, as its record and not a receipt', async () => {
-    const paid = (amount_collected: number) => ok({ ...appointment, status: 'COMPLETED', allowed_actions: [], coverage: { ...coverage, status: 'REJECTED', self_pay_consented: true }, clinic_payment: { amount_collected, currency: 'PHP', recorded_at: '2026-12-22T03:00:00Z' } });
+    const paid = (amount_collected: number) => ok<Detail>({ ...appointment, status: 'COMPLETED', allowed_actions: [], coverage: { ...coverage, status: 'REJECTED', self_pay_consented: true }, clinic_payment: { amount_collected, currency: 'PHP', recorded_at: '2026-12-22T03:00:00Z' } });
     routes['GET /appointments/a1'] = paid(52000);
     inSession(<AppointmentView id="a1" />);
     await screen.findByText('The clinic recorded on Tue, Dec 22, 2026 that you paid ₱520.00. Not right? Contact the clinic or support. This is not an official receipt.');
@@ -157,11 +174,11 @@ describe('coverage on the appointment', () => {
   });
 
   it('keeps the agreement on a completed visit, and rewords a refused consent', async () => {
-    routes['GET /appointments/a1'] = ok({ ...appointment, status: 'COMPLETED', allowed_actions: [], coverage: { ...coverage, status: 'REJECTED', self_pay_consented: true } });
+    routes['GET /appointments/a1'] = ok<Detail>({ ...appointment, status: 'COMPLETED', allowed_actions: [], coverage: { ...coverage, status: 'REJECTED', self_pay_consented: true } });
     inSession(<AppointmentView id="a1" />);
     await screen.findByText(/This visit is over. You agreed to pay ₱700.00 yourself./);
     cleanup();
-    routes['GET /appointments/a1'] = ok({ ...appointment, coverage: { ...coverage, status: 'REJECTED' } });
+    routes['GET /appointments/a1'] = ok<Detail>({ ...appointment, coverage: { ...coverage, status: 'REJECTED' } });
     routes['POST /hmos/coverage-checks/cov1/self-pay-consent'] = [409, { success: false, code: 'INVALID_STATE_TRANSITION', message: 'Please book again.', reason_code: 'coverage_closed', errors: {} }];
     inSession(<AppointmentView id="a1" />);
     fireEvent.click(await screen.findByRole('checkbox', { name: /I agree to pay/ }));
@@ -171,8 +188,8 @@ describe('coverage on the appointment', () => {
   });
 
   it('asks for consent before the patient takes on the fee', async () => {
-    routes['GET /appointments/a1'] = ok({ ...appointment, coverage: { ...coverage, status: 'REJECTED' } });
-    routes['POST /hmos/coverage-checks/cov1/self-pay-consent'] = ok({ appointment_id: 'a1' });
+    routes['GET /appointments/a1'] = ok<Detail>({ ...appointment, coverage: { ...coverage, status: 'REJECTED' } });
+    routes['POST /hmos/coverage-checks/cov1/self-pay-consent'] = ok<Agreed>({ appointment_id: 'a1' });
     inSession(<AppointmentView id="a1" />);
     await screen.findByRole('heading', { name: 'HMO coverage: Not covered' });
     await press('Pay the fee myself');
@@ -183,14 +200,14 @@ describe('coverage on the appointment', () => {
   });
 
   it('does not call a cancelled visit booked', async () => {
-    routes['GET /appointments/a1'] = ok({ ...appointment, status: 'CANCELLED', allowed_actions: [], coverage: { ...coverage, status: 'REJECTED' } });
+    routes['GET /appointments/a1'] = ok<Detail>({ ...appointment, status: 'CANCELLED', allowed_actions: [], coverage: { ...coverage, status: 'REJECTED' } });
     inSession(<AppointmentView id="a1" />);
     await screen.findByText(/not booked any more/);
     expect(screen.queryByText(/still booked/)).toBeNull();
   });
 
   it('offers no consent while the clinic has not answered', async () => {
-    routes['GET /appointments/a1'] = ok(appointment);
+    routes['GET /appointments/a1'] = ok<Detail>(appointment);
     inSession(<AppointmentView id="a1" />);
     await screen.findByRole('heading', { name: 'HMO coverage: Not confirmed yet' });
     expect(screen.queryByRole('button', { name: 'Pay the fee myself' })).toBeNull();
@@ -199,11 +216,11 @@ describe('coverage on the appointment', () => {
 
 describe('HMO cards', () => {
   beforeEach(() => {
-    routes['GET /patients/me/hmo-memberships'] = ok([card]);
+    routes['GET /patients/me/hmo-memberships'] = ok<Card[]>([card]);
   });
 
   it('saves a new card', async () => {
-    routes['POST /patients/me/hmo-memberships'] = ok(card, 201);
+    routes['POST /patients/me/hmo-memberships'] = ok<Saved>(card, 201);
     inSession(<HmoCards />);
     await press('Add a card');
     await press('Save card');
@@ -227,8 +244,8 @@ describe('HMO cards', () => {
   });
 
   it('sends only what changed, and removes after a second press', async () => {
-    routes['PATCH /patients/me/hmo-memberships/card1'] = ok(card);
-    routes['DELETE /patients/me/hmo-memberships/card1'] = ok('');
+    routes['PATCH /patients/me/hmo-memberships/card1'] = ok<Card>(card);
+    routes['DELETE /patients/me/hmo-memberships/card1'] = ok<Data<'/patients/me/hmo-memberships/{id}', 'delete'>>({});
     inSession(<HmoCards />);
     await press(/^Edit/);
     fireEvent.change(screen.getByLabelText('Name on the card'), { target: { value: 'Juan P Testpatient' } });
@@ -258,10 +275,10 @@ describe('HMO cards: unlisted HMO and principal member', () => {
   };
 
   it('sends an unlisted name for review and saves the card against it, never as accredited', async () => {
-    const submission = { id: 'sub1', name: 'New Care', status: 'PENDING_REVIEW', resolved_hmo: null, created_at: soon };
-    routes[match] = ok({ outcome: 'NO_MATCH', candidates: [] });
-    routes[submit] = ok({ outcome: 'SUBMITTED', created: true, hmo: null, submission, candidates: [] }, 201);
-    routes[create] = ok(card, 201);
+    const submission: Schema<'HmoSubmissionResource'> = { id: 'sub1', name: 'New Care', status: 'PENDING_REVIEW', resolved_hmo: null, created_at: soon };
+    routes[match] = ok<Matched>({ normalized, outcome: 'NO_MATCH', candidates: [] });
+    routes[submit] = ok<Submitted>({ outcome: 'SUBMITTED', created: true, hmo: null, submission, candidates: [] }, 201);
+    routes[create] = ok<Saved>(card, 201);
     inSession(<HmoCards />);
     await sendName('New Care');
     await screen.findByText(/We sent “New Care” for review. It is not a listed or accredited HMO./);
@@ -274,9 +291,9 @@ describe('HMO cards: unlisted HMO and principal member', () => {
   });
 
   it('chooses the listed HMO when the server matches the name', async () => {
-    routes['GET /search/hmos'] = ok([]);
-    routes[match] = ok({ outcome: 'EXACT', candidates: [{ hmo_id: HMO, name: 'Test HMO' }] });
-    routes[create] = ok(card, 201);
+    routes['GET /search/hmos'] = ok<Found>([]);
+    routes[match] = ok<Matched>({ normalized, outcome: 'EXACT', candidates: [candidate] });
+    routes[create] = ok<Saved>(card, 201);
     inSession(<HmoCards />);
     await sendName('Test HMO');
     await screen.findByText('Test HMO is on our list, so we chose it for you.');
@@ -289,8 +306,8 @@ describe('HMO cards: unlisted HMO and principal member', () => {
   });
 
   it('asks about a similar listed name before sending anything (gate m-10, n-2)', async () => {
-    routes[match] = ok({ outcome: 'CANDIDATES', candidates: [{ hmo_id: HMO, name: 'Test HMO' }] });
-    routes[submit] = ok({ outcome: 'SUBMITTED', created: true, hmo: null, submission: { id: 'sub1' }, candidates: [] }, 201);
+    routes[match] = ok<Matched>({ normalized, outcome: 'CANDIDATES', candidates: [{ ...candidate, level: 3, band: 'STRONG' }] });
+    routes[submit] = ok<Submitted>({ outcome: 'SUBMITTED', created: true, hmo: null, submission: { id: 'sub1', name: 'New Care', status: 'PENDING_REVIEW', resolved_hmo: null, created_at: soon }, candidates: [] }, 201);
     inSession(<HmoCards />);
     await sendName('Tset HMO');
     await screen.findByText('Did you mean one of these listed HMOs?');
@@ -308,8 +325,8 @@ describe('HMO cards: unlisted HMO and principal member', () => {
   });
 
   it('shows a pending or rejected name as unusable', async () => {
-    const submission = { id: 'sub1', submitted_name: 'New Care', status: 'PENDING_REVIEW', pending_review: true };
-    routes['GET /patients/me/hmo-memberships'] = ok([
+    const submission: NonNullable<Card['submission']> = { id: 'sub1', submitted_name: 'New Care', status: 'PENDING_REVIEW', pending_review: true };
+    routes['GET /patients/me/hmo-memberships'] = ok<Card[]>([
       { ...card, hmo: null, submission },
       { ...card, id: 'card3', hmo: null, submission: { ...submission, id: 'sub2', status: 'REJECTED', pending_review: false } },
     ]);
@@ -319,9 +336,9 @@ describe('HMO cards: unlisted HMO and principal member', () => {
   });
 
   it('saves a dependent’s card with the relationship and the principal member’s card', async () => {
-    routes['GET /patients/me/dependents'] = ok([{ id: 'dep1', first_name: 'Ana', last_name: 'Testpatient' }]);
-    routes['GET /patients/me/hmo-memberships'] = ok([card, { ...card, id: 'card5', patient_profile_id: 'dep1', membership_number_masked: '••••5555' }]);
-    routes[create] = ok(card, 201);
+    routes['GET /patients/me/dependents'] = ok<Dependents>([{ id: 'dep1', first_name: 'Ana', middle_name: null, last_name: 'Testpatient', date_of_birth: null, sex: null, relationship: 'CHILD', authorized_at: null }]);
+    routes['GET /patients/me/hmo-memberships'] = ok<Card[]>([card, { ...card, id: 'card5', patient_profile_id: 'dep1', membership_number_masked: '••••5555' }]);
+    routes[create] = ok<Saved>(card, 201);
     inSession(<HmoCards />);
     await screen.findByText('(for Ana Testpatient)');
     await press('Add a card');
@@ -339,8 +356,8 @@ describe('HMO cards: unlisted HMO and principal member', () => {
 
   it('clears the principal card when the relationship becomes "principal member"', async () => {
     const other = { ...card, id: 'card2', membership_number_masked: '••••9999' };
-    routes['GET /patients/me/hmo-memberships'] = ok([{ ...card, relationship_to_principal: 'SPOUSE', principal_member_id: 'card2' }, other]);
-    routes['PATCH /patients/me/hmo-memberships/card1'] = ok(card);
+    routes['GET /patients/me/hmo-memberships'] = ok<Card[]>([{ ...card, relationship_to_principal: 'SPOUSE', principal_member_id: 'card2' }, other]);
+    routes['PATCH /patients/me/hmo-memberships/card1'] = ok<Card>(card);
     inSession(<HmoCards />);
     fireEvent.click((await screen.findAllByRole('button', { name: /^Edit/ }))[0]);
     fireEvent.change(screen.getByRole('combobox', { name: /Relationship/ }), { target: { value: 'SELF' } });
@@ -352,7 +369,7 @@ describe('HMO cards: unlisted HMO and principal member', () => {
 
 describe('HMO booking edge cases', () => {
   const flow = () => inSession(<BookingFlow doctorId="d1" doctorName="Dr. Test" services={[{ id: 'sv1', name: 'Consultation', minutes: 20, fee: '₱700.00' }]} locations={[{ id: 'l1', label: 'Test Clinic' }]} />);
-  const hold = () => ok({ reservation_id: 'r1', slot_id: SLOT, starts_at: soon, ends_at: soon, expires_at: soon }, 201);
+  const hold = () => ok<Held>({ reservation_id: 'r1', slot_id: SLOT, starts_at: soon, ends_at: soon, expires_at: soon }, 201);
 
   it('shows why an HMO booking is refused and books nothing', async () => {
     routes['POST /availability/holds'] = hold();
@@ -368,7 +385,7 @@ describe('HMO booking edge cases', () => {
   });
 
   it('asks for the dependent’s cards when the time is for a dependent', async () => {
-    routes['GET /patients/me/dependents'] = ok([{ id: 'dep1', first_name: 'Ana', last_name: 'Testpatient' }]);
+    routes['GET /patients/me/dependents'] = ok<Dependents>([{ id: 'dep1', first_name: 'Ana', middle_name: null, last_name: 'Testpatient', date_of_birth: null, sex: null, relationship: 'CHILD', authorized_at: null }]);
     routes['POST /availability/holds'] = hold();
     const seen: string[] = [];
     const inner = globalThis.fetch;
@@ -383,7 +400,7 @@ describe('HMO booking edge cases', () => {
   });
 
   it('shows why coverage cannot be confirmed on the appointment (gate m-3)', async () => {
-    routes['GET /appointments/a1'] = ok({ ...appointment, coverage: { ...coverage, blocking_reason: { code: 'membership_not_valid_on_date', message: 'The HMO card is not valid on the date of the visit.' } } });
+    routes['GET /appointments/a1'] = ok<Detail>({ ...appointment, coverage: { ...coverage, blocking_reason: { code: 'membership_not_valid_on_date', message: 'The HMO card is not valid on the date of the visit.' } } });
     inSession(<AppointmentView id="a1" />);
     expect(await screen.findByText(/The HMO card is not valid on the date of the visit\. Contact the clinic/)).toBeTruthy();
   });
@@ -391,7 +408,7 @@ describe('HMO booking edge cases', () => {
   it('reads the cards again for a refused card only once, not on every later hold (gate n-2)', async () => {
     routes['POST /availability/holds'] = hold();
     routes['POST /appointments'] = [422, { success: false, code: 'VALIDATION_ERROR', message: 'x', errors: {}, reason_code: 'hmo_not_on_register' }];
-    routes['DELETE /availability/holds/r1'] = ok(null);
+    routes['DELETE /availability/holds/r1'] = ok<Released>({ reservation_id: 'r1', status: 'RELEASED' });
     flow();
     await press('Hold this time');
     fireEvent.click(await screen.findByRole('radio', { name: 'Use an HMO card' }));
@@ -410,23 +427,26 @@ describe('HMO booking edge cases', () => {
 
   it('warns that moving an HMO visit reopens the check, then shows it as not confirmed', async () => {
     const later = new Date(Date.parse(soon) + 3600_000).toISOString();
-    const verified = { ...appointment, allowed_actions: ['reschedule'], coverage: { ...coverage, status: 'VERIFIED' } };
-    routes['GET /appointments/a1'] = ok(verified);
-    routes['GET /doctors/d1/availability'] = ok([{ ...slot, starts_at: later, ends_at: later, local_date: later.slice(0, 10) }]);
-    routes['POST /availability/holds'] = ok({ reservation_id: 'r1', slot_id: SLOT, starts_at: later, ends_at: later, expires_at: soon }, 201);
-    routes['POST /appointments/a1/reschedule'] = ok({ ...verified, starts_at: later });
+    const verified: Detail = { ...appointment, allowed_actions: ['reschedule'], coverage: { ...coverage, status: 'VERIFIED' } };
+    routes['GET /appointments/a1'] = ok<Detail>(verified);
+    routes['GET /doctors/d1/availability'] = ok<Times>([{ ...slot, starts_at: later, ends_at: later, local_date: later.slice(0, 10) }]);
+    routes['POST /availability/holds'] = ok<Held>({ reservation_id: 'r1', slot_id: SLOT, starts_at: later, ends_at: later, expires_at: soon }, 201);
+    routes['POST /appointments/a1/reschedule'] = ok<Moved>({ ...verified, starts_at: later });
     inSession(<AppointmentView id="a1" />);
     await press('Move appointment');
     await screen.findByText(/check your HMO coverage again/);
     fireEvent.click(await screen.findByRole('button', { name: /^\d{1,2}:\d{2}/ }));
     await press('Hold this time');
-    routes['GET /appointments/a1'] = ok({ ...verified, starts_at: later, coverage });
+    routes['GET /appointments/a1'] = ok<Detail>({ ...verified, starts_at: later, coverage });
     await press('Confirm new time');
     await screen.findByRole('heading', { name: 'HMO coverage: Not confirmed yet' });
   });
 });
 
 it('blocks a card whose HMO the regulator does not list', () => {
-  const card = { hmo: { id: 'h', name: 'x', listed: true, regulator_not_listed: true }, valid_from: null, valid_until: null } as unknown as Membership;
+  const card: Membership = {
+    id: 'card1', patient_profile_id: 'p1', hmo: { id: 'h', name: 'x', listed: true, regulator_not_listed: true }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: 'Juan Testpatient',
+    relationship_to_principal: 'SELF', principal_member_id: '', valid_from: null, valid_until: null, expired: false, verification_status: 'UNVERIFIED', coverage_requires_manual_confirmation: true,
+  };
   expect(cardBlocked(card, '2026-12-22')).toMatch(/regulator does not list/);
 });

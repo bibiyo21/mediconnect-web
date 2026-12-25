@@ -6,18 +6,20 @@ import { MOVED_ACCOUNT, SessionProvider, useSession } from '@/lib/session';
 
 /** review-6w9. The real provider and API code over a fake server. Synthetic data only. */
 type Reply = { status: number; body: unknown } | 'network' | 'never';
-const ok = (data: unknown): Reply => ({ status: 200, body: { success: true, data, meta: {} } });
+import { aProfile, anAccount, type Data } from './contract';
+
+const ok = <T = never,>(data: NoInfer<T>): Reply => ({ status: 200, body: { success: true, data, meta: {} } });
 const refuse = (status: number, code?: string): Reply => ({ status, body: { success: false, message: 'Refused.', errors: {}, code } });
 const DOWN = refuse(500);
 
 let routes: Record<string, Reply | (() => Promise<Reply>)>;
 let calls: { route: string; account: string | null }[];
 let session: ReturnType<typeof useSession>;
-const me = (id: string) => ok({ id });
+const me = (id: string) => ok<Data<'/auth/me'>>(anAccount({ id }));
 
 beforeEach(() => {
   calls = [];
-  routes = { 'GET /auth/me': me('ana'), 'GET /patients/me': ok({}), 'PATCH /patients/me': ok({}), 'POST /auth/logout': ok(null) };
+  routes = { 'GET /auth/me': me('ana'), 'GET /patients/me': ok<Data<'/patients/me'>>(aProfile()), 'PATCH /patients/me': ok<Data<'/patients/me'>>(aProfile()), 'POST /auth/logout': ok<Data<'/auth/logout', 'post'>>({}) };
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
     const path = new URL(url).pathname.replace('/api/v1', '');
     if (path === '/sanctum/csrf-cookie') return new Response(null, { status: 204 });
@@ -75,7 +77,7 @@ describe('an account id that must not go missing (m-2)', () => {
     await mount();
     calls = [];
     await act(async () => { session.announce(); await post('/auth/logout'); });
-    routes['PATCH /patients/me'] = ok({});
+    routes['PATCH /patients/me'] = ok<Data<'/patients/me'>>(aProfile());
     calls = [];
     await act(async () => { await settled(post('/auth/change-password', { current_password: 'a', password: 'b', password_confirmation: 'b' })); });
     expect(calls[0]?.route).toBe('GET /auth/me');

@@ -8,6 +8,7 @@ import { ApiError } from '@/lib/api';
 import { formatFee, formatTime, formatWhen, freeCancelAfterAccept, keepsKey, unpaidMessage } from '@/lib/appointments';
 import { afterSignIn, signInHref, withNext } from '@/lib/next';
 import { SessionProvider } from '@/lib/session';
+import { aProfile, anAccount, type Card, type Data, type Schema } from './contract';
 
 const DOCTOR = '01a1ed01-0000-7000-8000-00000000d001';
 const SLOT = '01a1ed01-0000-7000-8000-0000000005a1';
@@ -19,11 +20,19 @@ vi.mock('next/navigation', () => ({
 }));
 
 const inTwoDays = new Date(Date.now() + 2 * 86400_000).toISOString();
-const slot = { slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, local_date: inTwoDays.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
-const appointment = { id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: inTwoDays, ends_at: inTwoDays, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: DOCTOR, display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: new Date(Date.now() + 600_000).toISOString(), cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null as string | null, needs_rescheduling: false, checked_in_at: null, history: [], reschedule_proposal: null as object | null, allowed_actions: ['cancel'], doctor_service_mode_id: 'm1' };
+const slot: Schema<'AvailabilitySlotResource'> = { slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, local_date: inTwoDays.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
+type Detail = Data<'/appointments/{id}'>;
+type List = Data<'/appointments'>;
+type Me = Data<'/auth/me'>;
+type Held = Data<'/availability/holds', 'post'>;
+type Times = Data<'/doctors/{doctorId}/availability'>;
+type Booked = Data<'/appointments', 'post'>;
+type Released = Data<'/availability/holds/{reservationId}', 'delete'>;
+const holdEnds = new Date(Date.now() + 600_000).toISOString();
+const appointment: Detail = { id: APPOINTMENT, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: inTwoDays, ends_at: inTwoDays, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: DOCTOR, display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: holdEnds, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], reschedule_proposal: null, has_open_reschedule_proposal: false, coverage: null, clinic_payment: null, allowed_actions: ['cancel'], doctor_service_mode_id: 'm1' };
 
 type Reply = [number, object] | 'network' | 'hang';
-const ok = (data: unknown, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
+const ok = <T = never,>(data: NoInfer<T>, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
 const refuse = (status: number, code: string, message: string, reason_code?: string): Reply => [status, { success: false, code, message, errors: {}, reason_code }];
 
 let routes: Record<string, Reply[]>;
@@ -32,11 +41,11 @@ let calls: { route: string; key: string | undefined; body: unknown }[];
 beforeEach(() => {
   calls = [];
   routes = {
-    'GET /auth/me': [ok({ id: 'u1' })],
-    [`GET /doctors/${DOCTOR}/availability`]: [ok([slot])],
-    'GET /appointments': [ok([])],
-    'GET /patients/me/dependents': [ok([{ id: 'dep1', first_name: 'Mia', last_name: 'Testpatient' }])],
-    'POST /availability/holds': [ok({ reservation_id: 'r1', slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, expires_at: appointment.hold_expires_at }, 201)],
+    'GET /auth/me': [ok<Me>(anAccount())],
+    [`GET /doctors/${DOCTOR}/availability`]: [ok<Times>([slot])],
+    'GET /appointments': [ok<List>([])],
+    'GET /patients/me/dependents': [ok<Data<'/patients/me/dependents'>>([{ id: 'dep1', first_name: 'Mia', middle_name: null, last_name: 'Testpatient', date_of_birth: null, sex: null, relationship: 'CHILD', authorized_at: null }])],
+    'POST /availability/holds': [ok<Held>({ reservation_id: 'r1', slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, expires_at: holdEnds }, 201)],
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const path = new URL(url).pathname.replace('/api/v1', '');
@@ -94,7 +103,7 @@ describe('helpers', () => {
 
 describe('booking', () => {
   it('holds for a dependant, retries an unknown outcome with the same key and says it is not confirmed', async () => {
-    routes['POST /appointments'] = ['network', ok(appointment, 201)];
+    routes['POST /appointments'] = ['network', ok<Booked>(appointment, 201)];
     flow();
     await screen.findByRole('option', { name: 'Mia Testpatient' });
     fireEvent.change(screen.getByLabelText('Who is the visit for?'), { target: { value: 'dep1' } });
@@ -125,7 +134,7 @@ describe('booking', () => {
   });
 
   it('keeps the key when the time was busy', async () => {
-    routes['POST /appointments'] = [refuse(409, 'CONCURRENT_MODIFICATION', 'Busy.'), ok({ ...appointment, status: 'CONFIRMED', fee: { amount: 0, currency: 'PHP' }, hold_expires_at: null }, 201)];
+    routes['POST /appointments'] = [refuse(409, 'CONCURRENT_MODIFICATION', 'Busy.'), ok<Booked>({ ...appointment, status: 'CONFIRMED', fee: { amount: 0, currency: 'PHP' }, hold_expires_at: null }, 201)];
     flow('Free');
     await press('Hold this time');
     expect(screen.queryByText(/you will not have a visit/)).toBeNull();
@@ -138,7 +147,7 @@ describe('booking', () => {
   });
 
   const RELEASE = 'DELETE /availability/holds/r1';
-  const confirmed = ok({ ...appointment, status: 'CONFIRMED', fee: { amount: 0, currency: 'PHP' }, hold_expires_at: null }, 201);
+  const confirmed = ok<Booked>({ ...appointment, status: 'CONFIRMED', fee: { amount: 0, currency: 'PHP' }, hold_expires_at: null }, 201);
   const holdFree = async () => {
     flow('Free');
     await press('Hold this time');
@@ -146,7 +155,7 @@ describe('booking', () => {
   };
 
   it('says released only after the server released the hold', async () => {
-    routes[RELEASE] = [ok(null)];
+    routes[RELEASE] = [ok<Released>({ reservation_id: 'r1', status: 'RELEASED' })];
     await holdFree();
     await press('Choose another time');
     expect(await screen.findByText('The time was released.')).toBeTruthy();
@@ -178,7 +187,7 @@ describe('booking', () => {
   };
 
   it('releases the hold after an unanswered booking and never sends the booking again', async () => {
-    await unanswered(ok(null), confirmed);
+    await unanswered(ok<Released>({ reservation_id: 'r1', status: 'RELEASED' }), confirmed);
     expect(await screen.findByText(/did not book a visit/)).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Choose a time' })).toBeTruthy();
     expect(sent(RELEASE)).toHaveLength(1);
@@ -255,7 +264,7 @@ describe('cancel', () => {
   const view = () => render(<SessionProvider><AppointmentView id={APPOINTMENT} /></SessionProvider>);
 
   it('shows the cancel action only when the server allows it', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok({ ...appointment, allowed_actions: [] })];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok<Detail>({ ...appointment, allowed_actions: [] })];
     view();
     await screen.findByRole('heading', { name: 'Appointment MCTEST2345' });
     expect(screen.queryByRole('button', { name: 'Cancel appointment' })).toBeNull();
@@ -273,8 +282,8 @@ describe('cancel', () => {
   };
 
   it('keeps the success message when the reload fails', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment), ok(appointment), 'network'];
-    routes[`POST /appointments/${APPOINTMENT}/cancel`] = [ok(appointment)];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok<Detail>(appointment), ok<Detail>(appointment), 'network'];
+    routes[`POST /appointments/${APPOINTMENT}/cancel`] = [ok<Detail>(appointment)];
     view();
     await submit();
     expect(await screen.findByText(/could not reach MediConnect/)).toBeTruthy();
@@ -282,8 +291,8 @@ describe('cancel', () => {
   });
 
   it('locks the reason and reuses the key while the cancellation is unknown', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment)];
-    routes[`POST /appointments/${APPOINTMENT}/cancel`] = ['network', ok(appointment)];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok<Detail>(appointment)];
+    routes[`POST /appointments/${APPOINTMENT}/cancel`] = ['network', ok<Detail>(appointment)];
     view();
     await submit();
     expect(await screen.findByText(/do not know whether the cancellation went through/)).toBeTruthy();
@@ -295,8 +304,8 @@ describe('cancel', () => {
   });
 
   it('never mentions a refund, when no money was taken', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment), ok(appointment), ok({ ...appointment, status: 'CANCELLED', refund_eligibility: 'NONE', allowed_actions: [] })];
-    routes[`POST /appointments/${APPOINTMENT}/cancel`] = [ok(appointment)];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok<Detail>(appointment), ok<Detail>(appointment), ok<Detail>({ ...appointment, status: 'CANCELLED', refund_eligibility: 'NONE', allowed_actions: [] })];
+    routes[`POST /appointments/${APPOINTMENT}/cancel`] = [ok<Detail>(appointment)];
     view();
     await open();
     await press('Yes, cancel it');
@@ -309,7 +318,7 @@ describe('cancel', () => {
   });
 
   it('explains a closed cancellation window', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment), ok(appointment), ok({ ...appointment, status: 'CHECKED_IN', allowed_actions: [] })];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok<Detail>(appointment), ok<Detail>(appointment), ok<Detail>({ ...appointment, status: 'CHECKED_IN', allowed_actions: [] })];
     routes[`POST /appointments/${APPOINTMENT}/cancel`] = [refuse(409, 'INVALID_STATE_TRANSITION', 'No.', 'patient_cancel_closed')];
     view();
     await submit();
@@ -320,7 +329,7 @@ describe('cancel', () => {
 
 describe('list', () => {
   const list = () => render(<SessionProvider><AppointmentList /></SessionProvider>);
-  const page = (id: string, next: string | null): Reply => [200, { success: true, data: [{ ...appointment, id, reference_code: id }], meta: { next_cursor: next }, message: null }];
+  const page = (id: string, next: string | null): Reply => [200, { success: true, data: [{ ...appointment, id, reference_code: id }] satisfies List, meta: { next_cursor: next }, message: null }];
 
   it('offers a retry after a failed load', async () => {
     routes['GET /appointments'] = ['network', page('MCAAA', null)];
@@ -342,8 +351,8 @@ describe('list', () => {
   });
 
   it('marks only the appointments that have a proposed new time', async () => {
-    const item = (id: string, proposed: boolean) => ({ ...appointment, id, reference_code: id, has_open_reschedule_proposal: proposed });
-    routes['GET /appointments'] = [[200, { success: true, data: [item('MCAAA', true), item('MCBBB', false)], meta: { next_cursor: null }, message: null }]];
+    const item = (id: string, proposed: boolean): Detail => ({ ...appointment, id, reference_code: id, has_open_reschedule_proposal: proposed });
+    routes['GET /appointments'] = [[200, { success: true, data: [item('MCAAA', true), item('MCBBB', false)] satisfies List, meta: { next_cursor: null }, message: null }]];
     list();
     const notes = await screen.findAllByRole('note');
     expect(notes).toHaveLength(1);
@@ -355,16 +364,16 @@ describe('list', () => {
 describe('moving an appointment', () => {
   const NEW = '01a1ed01-0000-7000-8000-0000000005a2';
   const later = new Date(Date.now() + 3 * 86400_000).toISOString();
-  const confirmed = { ...appointment, status: 'CONFIRMED', allowed_actions: ['cancel', 'reschedule'] };
+  const confirmed: Detail = { ...appointment, status: 'CONFIRMED', allowed_actions: ['cancel', 'reschedule'] };
   const move = `POST /appointments/${APPOINTMENT}/reschedule`;
 
   beforeEach(() => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok(confirmed)];
-    routes[`GET /doctors/${DOCTOR}/availability`] = [ok([
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok<Detail>(confirmed)];
+    routes[`GET /doctors/${DOCTOR}/availability`] = [ok<Times>([
       { ...slot, slot_id: NEW, starts_at: later, local_date: later.slice(0, 10) },
       { ...slot, slot_id: 'elsewhere', clinic_location_id: 'l2' },
     ])];
-    routes['DELETE /availability/holds/r1'] = [ok({ reservation_id: 'r1', status: 'RELEASED' })];
+    routes['DELETE /availability/holds/r1'] = [ok<Released>({ reservation_id: 'r1', status: 'RELEASED' })];
   });
 
   const toConfirm = async () => {
@@ -376,14 +385,14 @@ describe('moving an appointment', () => {
   };
 
   it('is offered only when the server allows it', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok(appointment)];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok<Detail>(appointment)];
     render(<SessionProvider><AppointmentView id={APPOINTMENT} /></SessionProvider>);
     await screen.findByRole('button', { name: 'Cancel appointment' });
     expect(screen.queryByRole('button', { name: 'Move appointment' })).toBeNull();
   });
 
   it('lists only times at the same place, holds for the same patient and retries with the same key', async () => {
-    routes[move] = ['network', ok({ ...confirmed, starts_at: later })];
+    routes[move] = ['network', ok<Detail>({ ...confirmed, starts_at: later })];
     await toConfirm();
     expect(sent('POST /availability/holds')[0].body).toEqual({ slot_id: NEW, patient_profile_id: 'p1' });
     await press('Confirm new time');
@@ -427,8 +436,8 @@ describe('moving an appointment', () => {
   };
   const pick = async () => fireEvent.click(await screen.findByRole('button', { name: formatTime(later) }));
   const loads = () => sent(`GET /appointments/${APPOINTMENT}`).length;
-  const offer = (...slots: object[]) => {
-    routes[`GET /doctors/${DOCTOR}/availability`] = [ok(slots.map((s, i) => ({ ...slot, slot_id: `s${i}`, starts_at: later, local_date: later.slice(0, 10), ...s })))];
+  const offer = (...slots: Partial<Schema<'AvailabilitySlotResource'>>[]) => {
+    routes[`GET /doctors/${DOCTOR}/availability`] = [ok<Times>(slots.map((s, i) => ({ ...slot, slot_id: `s${i}`, starts_at: later, local_date: later.slice(0, 10), ...s })))];
   };
 
   it('leaves out other places, even on the same day', async () => {
@@ -470,7 +479,7 @@ describe('moving an appointment', () => {
   });
 
   it('uses a new move key for a new hold', async () => {
-    routes[move] = [refuse(409, 'SLOT_UNAVAILABLE', 'Taken.'), ok(confirmed)];
+    routes[move] = [refuse(409, 'SLOT_UNAVAILABLE', 'Taken.'), ok<Detail>(confirmed)];
     await toConfirm();
     await press('Confirm new time');
     await pick();
@@ -486,7 +495,7 @@ describe('moving an appointment', () => {
     [refuse(429, 'RATE_LIMITED', 'x')],
     [refuse(419, 'CSRF', 'x')],
   ])('keeps the hold and the key when the answer is not final', async (reply) => {
-    routes[move] = ['network', reply, ok(confirmed)];
+    routes[move] = ['network', reply, ok<Detail>(confirmed)];
     await toConfirm();
     await press('Confirm new time');
     await screen.findByText(/do not know whether your appointment was moved/);
@@ -556,9 +565,9 @@ describe('a proposed new time', () => {
   const later = new Date(Date.now() + 3 * 86400_000).toISOString();
   const deadline = new Date(Date.now() + 3600_000).toISOString();
   const cutoff = new Date(Date.now() + 2 * 86400_000).toISOString();
-  const proposal = { id: 'pr1', proposed_by: 'CLINIC', starts_at: later, ends_at: later, expires_at: deadline, free_cancel_until_if_accepted: cutoff };
-  const offered = { ...appointment, status: 'CONFIRMED', reschedule_proposal: proposal, allowed_actions: ['cancel', 'accept_reschedule', 'decline_reschedule'] };
-  const after = { ...appointment, status: 'CONFIRMED', starts_at: later, allowed_actions: ['cancel'] };
+  const proposal: NonNullable<Detail['reschedule_proposal']> = { id: 'pr1', proposed_by: 'CLINIC', starts_at: later, ends_at: later, expires_at: deadline, free_cancel_until_if_accepted: cutoff };
+  const offered: Detail = { ...appointment, status: 'CONFIRMED', reschedule_proposal: proposal, allowed_actions: ['cancel', 'accept_reschedule', 'decline_reschedule'] };
+  const after: Detail = { ...appointment, status: 'CONFIRMED', starts_at: later, allowed_actions: ['cancel'] };
   const read = `GET /appointments/${APPOINTMENT}`;
   const accept = `POST /appointments/${APPOINTMENT}/reschedule-proposals/pr1/accept`;
   const decline = `POST /appointments/${APPOINTMENT}/reschedule-proposals/pr1/decline`;
@@ -571,7 +580,7 @@ describe('a proposed new time', () => {
   };
 
   beforeEach(() => {
-    routes[read] = [ok(offered)];
+    routes[read] = [ok<Detail>(offered)];
   });
 
   it('words the free-cancel rule without promising money', () => {
@@ -589,12 +598,12 @@ describe('a proposed new time', () => {
     expect(screen.getByText(`If you accept, free cancellation applies until ${formatWhen(cutoff)}.`)).toBeTruthy();
   });
 
-  it.each([
+  it.each<[Detail['allowed_actions'], boolean, boolean]>([
     [['accept_reschedule'], true, false],
     [['decline_reschedule'], false, true],
     [[], false, false],
   ])('offers only the listed actions %j', async (allowed_actions, accepts, declines) => {
-    routes[read] = [ok({ ...offered, allowed_actions })];
+    routes[read] = [ok<Detail>({ ...offered, allowed_actions })];
     view();
     await screen.findByRole('heading', { name: 'The clinic proposed a new time' });
     expect(Boolean(screen.queryByRole('button', { name: 'Accept new time' }))).toBe(accepts);
@@ -603,7 +612,7 @@ describe('a proposed new time', () => {
 
   it('reads the appointment again before the confirmation and shows what it says then', async () => {
     const past = new Date(Date.now() - 3600_000).toISOString();
-    routes[read] = [ok(offered), ok({ ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: past } })];
+    routes[read] = [ok<Detail>(offered), ok<Detail>({ ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: past } })];
     await toConfirm();
     expect(sent(read)).toHaveLength(2);
     expect(screen.getByText(/you cannot cancel for free/)).toBeTruthy();
@@ -611,12 +620,12 @@ describe('a proposed new time', () => {
     expect(sent(accept)).toHaveLength(0);
   });
 
-  it.each([
+  it.each<[string, Detail, RegExp]>([
     ['gone', { ...after, allowed_actions: ['cancel'] }, /no longer open/],
     ['replaced', { ...offered, reschedule_proposal: { ...proposal, id: 'pr2' } }, /changed while you were looking/],
     ['no longer acceptable', { ...offered, allowed_actions: ['decline_reschedule'] }, /changed while you were looking/],
   ])('does not open the confirmation when the offer is %s', async (_, fresh, text) => {
-    routes[read] = [ok(offered), ok(fresh)];
+    routes[read] = [ok<Detail>(offered), ok<Detail>(fresh)];
     view();
     await press('Accept new time');
     expect(await screen.findByText(text)).toBeTruthy();
@@ -624,7 +633,7 @@ describe('a proposed new time', () => {
   });
 
   it('stays on the offer when the fresh read fails', async () => {
-    routes[read] = [ok(offered), 'network'];
+    routes[read] = [ok<Detail>(offered), 'network'];
     view();
     await press('Accept new time');
     expect(await screen.findByText(/could not reach MediConnect/)).toBeTruthy();
@@ -633,8 +642,8 @@ describe('a proposed new time', () => {
 
   it('retries an unanswered accept with the same key and then says it moved', async () => {
     // Load, review, one check before each of the three sends, then the reload.
-    routes[read] = [ok(offered), ok(offered), ok(offered), ok(offered), ok(offered), ok(after)];
-    routes[accept] = ['network', refuse(429, 'RATE_LIMITED', 'x'), ok(after)];
+    routes[read] = [ok<Detail>(offered), ok<Detail>(offered), ok<Detail>(offered), ok<Detail>(offered), ok<Detail>(offered), ok<Detail>(after)];
+    routes[accept] = ['network', refuse(429, 'RATE_LIMITED', 'x'), ok<Detail>(after)];
     await toConfirm();
     await press('Yes, accept new time');
     expect(await screen.findByText(/do not know whether your appointment was moved/)).toBeTruthy();
@@ -651,7 +660,7 @@ describe('a proposed new time', () => {
 
   it('asks to check the time when an unanswered accept then finds the offer closed', async () => {
     // The check before the retry already finds the offer closed; the retry is still sent.
-    routes[read] = [ok(offered), ok(offered), ok(offered), ok(after)];
+    routes[read] = [ok<Detail>(offered), ok<Detail>(offered), ok<Detail>(offered), ok<Detail>(after)];
     routes[accept] = ['network', refuse(409, 'INVALID_STATE_TRANSITION', 'x', 'proposal_closed')];
     await toConfirm();
     await press('Yes, accept new time');
@@ -675,9 +684,9 @@ describe('a proposed new time', () => {
 
   it('sends nothing and asks again when the free-cancel rule changed under the confirmation', async () => {
     const past = new Date(Date.now() - 3600_000).toISOString();
-    const lapsed = { ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: past } };
-    routes[read] = [ok(offered), ok(offered), ok(lapsed), ok(lapsed), ok(after)];
-    routes[accept] = [ok(after)];
+    const lapsed: Detail = { ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: past } };
+    routes[read] = [ok<Detail>(offered), ok<Detail>(offered), ok<Detail>(lapsed), ok<Detail>(lapsed), ok<Detail>(after)];
+    routes[accept] = [ok<Detail>(after)];
     await toConfirm();
     await press('Yes, accept new time');
     expect(await screen.findByText(/What happens if you accept has changed/)).toBeTruthy();
@@ -690,8 +699,8 @@ describe('a proposed new time', () => {
   });
 
   it('sends nothing when the shown free-cancel time passes while the confirmation is open', async () => {
-    const soon = { ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: new Date(Date.now() + 60_000).toISOString() } };
-    routes[read] = [ok(soon)];
+    const soon: Detail = { ...offered, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: new Date(Date.now() + 60_000).toISOString() } };
+    routes[read] = [ok<Detail>(soon)];
     await toConfirm();
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 120_000 });
     try {
@@ -704,12 +713,12 @@ describe('a proposed new time', () => {
     expect(sent(accept)).toHaveLength(0);
   });
 
-  it.each([
+  it.each<[string, Detail, RegExp]>([
     ['gone', after, /no longer open/],
     ['replaced', { ...offered, reschedule_proposal: { ...proposal, id: 'pr2' } }, /changed while you were looking/],
     ['no longer acceptable', { ...offered, allowed_actions: ['decline_reschedule'] }, /changed while you were looking/],
   ])('sends nothing when the offer is %s by the time of "Yes"', async (_, fresh, text) => {
-    routes[read] = [ok(offered), ok(offered), ok(fresh)];
+    routes[read] = [ok<Detail>(offered), ok<Detail>(offered), ok<Detail>(fresh)];
     await toConfirm();
     await press('Yes, accept new time');
     expect(await screen.findByText(text)).toBeTruthy();
@@ -718,7 +727,7 @@ describe('a proposed new time', () => {
   });
 
   it('sends nothing when the check before accepting fails', async () => {
-    routes[read] = [ok(offered), ok(offered), 'network'];
+    routes[read] = [ok<Detail>(offered), ok<Detail>(offered), 'network'];
     await toConfirm();
     await press('Yes, accept new time');
     expect(await screen.findByText(/could not reach MediConnect/)).toBeTruthy();
@@ -726,7 +735,7 @@ describe('a proposed new time', () => {
   });
 
   it('keeps the in-doubt message and the reload way out while the retry cannot read', async () => {
-    routes[read] = [ok(offered), ok(offered), ok(offered), 'network'];
+    routes[read] = [ok<Detail>(offered), ok<Detail>(offered), ok<Detail>(offered), 'network'];
     routes[accept] = ['network'];
     await toConfirm();
     await press('Yes, accept new time');
@@ -737,13 +746,13 @@ describe('a proposed new time', () => {
   });
 
   it('says a proposed time can only be declined', async () => {
-    routes[read] = [ok({ ...offered, allowed_actions: ['decline_reschedule'] })];
+    routes[read] = [ok<Detail>({ ...offered, allowed_actions: ['decline_reschedule'] })];
     view();
     expect(await screen.findByText('This proposed time can no longer be accepted. Contact the clinic.')).toBeTruthy();
   });
 
   it('says a free appointment has no fee', async () => {
-    routes[read] = [ok({ ...offered, fee: { amount: 0, currency: 'PHP' }, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: null } })];
+    routes[read] = [ok<Detail>({ ...offered, fee: { amount: 0, currency: 'PHP' }, reschedule_proposal: { ...proposal, free_cancel_until_if_accepted: null } })];
     view();
     expect(await screen.findByText('This appointment has no fee.')).toBeTruthy();
   });
@@ -762,7 +771,7 @@ describe('a proposed new time', () => {
   });
 
   it('asks to press again after a concurrent change, with the same key', async () => {
-    routes[decline] = [refuse(409, 'CONCURRENT_MODIFICATION', 'x'), ok(appointment)];
+    routes[decline] = [refuse(409, 'CONCURRENT_MODIFICATION', 'x'), ok<Detail>(appointment)];
     view();
     await press('Decline');
     await press('Yes, decline it');
@@ -783,8 +792,8 @@ describe('a proposed new time', () => {
   });
 
   it('declines after a confirmation, retrying with the same key', async () => {
-    routes[read] = [ok(offered), ok({ ...appointment, status: 'CONFIRMED', allowed_actions: ['cancel'] })];
-    routes[decline] = ['network', ok(appointment)];
+    routes[read] = [ok<Detail>(offered), ok<Detail>({ ...appointment, status: 'CONFIRMED', allowed_actions: ['cancel'] })];
+    routes[decline] = ['network', ok<Detail>(appointment)];
     view();
     await press('Decline');
     expect(sent(decline)).toHaveLength(0);
@@ -799,7 +808,7 @@ describe('a proposed new time', () => {
 
 describe('booking confirmation payment link', () => {
   const reserve = async () => {
-    routes['POST /appointments'] = [ok(appointment, 201)];
+    routes['POST /appointments'] = [ok<Booked>(appointment, 201)];
     flow();
     await screen.findByRole('option', { name: 'Mia Testpatient' });
     fireEvent.change(screen.getByLabelText('Who is the visit for?'), { target: { value: 'dep1' } });
@@ -809,13 +818,13 @@ describe('booking confirmation payment link', () => {
   };
 
   it('links to payment only when the appointment detail offers pay', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok({ ...appointment, allowed_actions: ['pay', 'cancel'] })];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok<Detail>({ ...appointment, allowed_actions: ['pay', 'cancel'] })];
     await reserve();
     expect(await screen.findByRole('link', { name: 'Go to payment' })).toBeTruthy();
   });
 
   it('does not link to payment, and says it is unavailable, when pay is not offered', async () => {
-    routes[`GET /appointments/${APPOINTMENT}`] = [ok({ ...appointment, allowed_actions: [] })];
+    routes[`GET /appointments/${APPOINTMENT}`] = [ok<Detail>({ ...appointment, allowed_actions: [] })];
     await reserve();
     expect(await screen.findByText(/Online payment is not available right now/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Go to payment' })).toBeNull();
@@ -824,11 +833,11 @@ describe('booking confirmation payment link', () => {
 });
 
 describe('booking: what the patient already holds (gate fixes m-4, m-6, n-2)', () => {
-  const upcoming = { ...appointment, status: 'CONFIRMED' };
+  const upcoming: Detail = { ...appointment, status: 'CONFIRMED' };
 
   it('lists the upcoming visit again after the session ended during an unanswered booking', async () => {
     routes['POST /appointments'] = ['network', refuse(401, 'UNAUTHENTICATED', 'Unauthenticated.')];
-    routes['GET /auth/me'] = [ok({ id: 'u1' }), refuse(401, 'UNAUTHENTICATED', 'Unauthenticated.')];
+    routes['GET /auth/me'] = [ok<Me>(anAccount()), refuse(401, 'UNAUTHENTICATED', 'Unauthenticated.')];
     flow();
     await press('Hold this time');
     await press('Reserve this time');
@@ -837,15 +846,15 @@ describe('booking: what the patient already holds (gate fixes m-4, m-6, n-2)', (
     await screen.findByRole('link', { name: 'Sign in to continue' });
 
     cleanup();
-    routes['GET /auth/me'] = [ok({ id: 'u1' })];
-    routes['GET /appointments'] = [ok([{ ...upcoming, id: 'other', doctor: { id: 'someone-else', display_name: 'Dr. Other' } }, upcoming])];
+    routes['GET /auth/me'] = [ok<Me>(anAccount())];
+    routes['GET /appointments'] = [ok<List>([{ ...upcoming, id: 'other', doctor: { id: 'someone-else', display_name: 'Dr. Other' } }, upcoming])];
     flow();
     expect(await screen.findByText(/You already have a booking with this doctor/)).toBeTruthy();
     expect(screen.getAllByRole('link', { name: /Philippine time/ }).map((l) => l.getAttribute('href'))).toEqual([`/account/appointments/${APPOINTMENT}`]);
   });
 
   it('says so when the upcoming visits cannot be checked', async () => {
-    routes['GET /appointments'] = [refuse(500, 'SERVER_ERROR', 'x'), ok([upcoming])];
+    routes['GET /appointments'] = [refuse(500, 'SERVER_ERROR', 'x'), ok<List>([upcoming])];
     flow();
     await press('Check my visits again');
     expect(await screen.findByText(/You already have a booking with this doctor/)).toBeTruthy();
@@ -870,7 +879,7 @@ describe('booking: what the patient already holds (gate fixes m-4, m-6, n-2)', (
     expect(sent('GET /appointments')).toHaveLength(2);
 
     cleanup();
-    routes['GET /appointments'] = [refuse(500, 'SERVER_ERROR', 'x'), ok([])];
+    routes['GET /appointments'] = [refuse(500, 'SERVER_ERROR', 'x'), ok<List>([])];
     flow();
     await press('Check my visits again');
     const none = await screen.findByText('We found no upcoming visits with this doctor.');
@@ -884,7 +893,7 @@ describe('booking: what the patient already holds (gate fixes m-4, m-6, n-2)', (
   });
 
   it('moves focus to the times after a release and shows it as good news', async () => {
-    routes['DELETE /availability/holds/r1'] = [ok(null)];
+    routes['DELETE /availability/holds/r1'] = [ok<Released>({ reservation_id: 'r1', status: 'RELEASED' })];
     flow();
     await press('Hold this time');
     await press('Choose another time');
@@ -894,9 +903,9 @@ describe('booking: what the patient already holds (gate fixes m-4, m-6, n-2)', (
   });
 
   it('reads the cards again after a card is refused as not on the register', async () => {
-    const card = { id: 'card1', patient_profile_id: 'p1', hmo: { id: 'h1', name: 'Example Health', listed: true }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: 'Juan', valid_from: null, valid_until: null, expired: false };
-    routes['GET /patients/me'] = [ok({ id: 'p1' })];
-    routes['GET /patients/me/hmo-memberships'] = [ok([card]), ok([{ ...card, hmo: { ...card.hmo, regulator_not_listed: true } }])];
+    const card: Card = { id: 'card1', patient_profile_id: 'p1', hmo: { id: 'h1', name: 'Example Health', listed: true, regulator_not_listed: false }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: 'Juan', relationship_to_principal: null, principal_member_id: null, valid_from: null, valid_until: null, expired: false, verification_status: 'UNVERIFIED', coverage_requires_manual_confirmation: false };
+    routes['GET /patients/me'] = [ok<Data<'/patients/me'>>(aProfile())];
+    routes['GET /patients/me/hmo-memberships'] = [ok<Card[]>([card]), ok<Card[]>([{ ...card, hmo: { ...card.hmo!, regulator_not_listed: true } }])];
     routes['POST /appointments'] = [refuse(422, 'VALIDATION_FAILED', 'x', 'hmo_not_on_register')];
     flow();
     await press('Hold this time');

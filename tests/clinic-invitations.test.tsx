@@ -8,14 +8,16 @@ import { notificationHref } from '@/lib/notifications';
 const session = { account: { id: 'u1', roles: ['PATIENT'] }, refresh: vi.fn() };
 vi.mock('@/lib/session', () => ({ useSession: () => session, REQUEST_TIMEOUT_MS: 10_000 }));
 
+import type { Schema } from './contract';
 const api = vi.hoisted(() => ({ getPage: vi.fn(), post: vi.fn() }));
 vi.mock('@/lib/api', async (original) => ({ ...(await original<typeof import('@/lib/api')>()), ...api }));
 
-const invitation = (id: string, extra: object = {}) => ({
+type Invitation = Schema<'MyClinicInvitationResource'>;
+const invitation = (id: string, extra: Partial<Invitation> = {}): Invitation => ({
   id, clinic: { id: `c-${id}`, name: `Santos Clinic ${id}` }, location: { id: 'l1', name: 'Makati branch' }, member_role: 'CLINIC_STAFF', status: 'PENDING',
   invited_at: '2026-12-20T02:00:00Z', expires_at: '2027-01-03T02:00:00Z', ...extra,
 });
-const page = (data: object[], lastPage = 1) => ({ data, nextCursor: null, lastPage, unreadCount: null });
+const page = (data: Invitation[], lastPage = 1) => ({ data, nextCursor: null, lastPage, unreadCount: null });
 const later = <T,>() => { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const accept = (n: string) => screen.getByRole('button', { name: new RegExp(`^(Accept invitation|Accepting…)\\s?: Santos Clinic ${n}$`) });
 

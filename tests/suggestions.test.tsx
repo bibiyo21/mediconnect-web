@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HmoPicker } from '@/components/HmoPicker';
 import { BROWSER_SEARCH_LIMIT_MS, suggestSpecialties } from '@/lib/search';
 import { REQUEST_TIMEOUT_MS } from '@/lib/session';
+import type { Data } from './contract';
 
 /** A server that never answers: each request stays open until the test answers it or its signal ends it. */
-let requests: { url: URL; signal: AbortSignal; answer: (data: object[]) => void }[];
+let requests: { url: URL; signal: AbortSignal; answer: (data: Data<'/search/hmos'>) => void }[];
 
 beforeEach(() => {
   vi.useFakeTimers();

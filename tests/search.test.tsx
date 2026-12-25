@@ -28,6 +28,7 @@ describe('search query and URL', () => {
   });
 });
 
+import type { Data } from './contract';
 const page = { doctors: [], found: 0, nextCursor: null, degraded: false };
 const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
@@ -194,7 +195,7 @@ describe('DoctorSearch opened from an HMO link', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('names the HMO in the filter, not "the chosen HMO"', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => new Response(JSON.stringify({ success: true, data: String(url).includes('/search/hmos') ? [{ id: HMO, name: 'Test HMO', organization_type: 'HMO' }] : [], meta: { found: 0, next_cursor: null, degraded: false } }), { status: 200 })));
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => new Response(JSON.stringify({ success: true, data: String(url).includes('/search/hmos') ? ([{ id: HMO, name: 'Test HMO', organization_type: 'HMO', regulator_not_listed: false }] satisfies Data<'/search/hmos'>) : [], meta: { found: 0, next_cursor: null, degraded: false } }), { status: 200 })));
     render(<DoctorSearch apiUrl="https://api.test/api/v1" specialties={[]} initialFilters={{ ...emptyFilters, hmo: HMO }} initialPage={page} />);
     expect(await screen.findByText(/Doctors listed as accepting Test HMO\./)).toBeTruthy();
   });

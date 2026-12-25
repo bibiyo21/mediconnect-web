@@ -6,14 +6,16 @@ import { DeleteAccount } from '@/components/patient/DeleteAccount';
 import { PaymentPanel } from '@/components/patient/PaymentPanel';
 import { notConfirmed } from '@/lib/api';
 import { afterSignIn } from '@/lib/next';
-import { useIdempotencyKey, type AppointmentDetail } from '@/lib/appointments';
+import { useIdempotencyKey } from '@/lib/appointments';
 
 /** review-6w9 screens, and the password and deletion lookups of backend b223883. Synthetic data only. */
 const session = vi.hoisted(() => ({ status: 'signedIn', account: { id: 'u1' }, refresh: vi.fn(), endSession: vi.fn() }));
 vi.mock('@/lib/session', () => ({ useSession: () => session, REQUEST_TIMEOUT_MS: 10_000 }));
 
+import { anAppointment, type Data } from './contract';
+
 type Reply = [number, object] | 'network';
-const ok = (data: unknown, meta: object = {}): Reply => [200, { success: true, data, meta }];
+const ok = <T = never,>(data: NoInfer<T>, meta: object = {}): Reply => [200, { success: true, data, meta }];
 const refuse = (status: number, errors: Record<string, string[]> = {}): Reply => [status, { success: false, message: 'Refused.', errors }];
 
 let routes: Record<string, Reply>;
@@ -55,7 +57,7 @@ describe('changing the password while signed in', () => {
   });
 
   it('sends the current and new password and says the other devices were signed out', async () => {
-    routes[PATH] = ok(null);
+    routes[PATH] = ok<Data<'/auth/change-password', 'post'>>({});
     await submit();
     expect(sent(PATH)[0].body).toEqual({ current_password: 'synthetic-pass-1', password: 'synthetic-pass-2', password_confirmation: 'synthetic-pass-2' });
     expect(screen.getByText('You are still signed in here. Your other devices were signed out.')).toBeTruthy();
@@ -90,14 +92,14 @@ describe('a lost answer to the deletion request', () => {
   };
 
   it('asks with the same receipt and ends the session with the date when it was received', async () => {
-    routes['POST /auth/account/deletion-status'] = ok({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' });
+    routes['POST /auth/account/deletion-status'] = ok<Data<'/auth/account/deletion-status', 'post'>>({ received: true, deletion_scheduled_for: '2027-01-22T00:00:00Z' });
     await ask();
     expect(sent('POST /auth/account/deletion-status')[0].body.receipt).toBe(sent('POST /auth/account/deletion-request')[0].body.receipt);
     expect(session.endSession).toHaveBeenCalledWith(expect.stringContaining('Jan 22, 2027'));
   });
 
   it('says to check email or messages when the server does not know it', async () => {
-    routes['POST /auth/account/deletion-status'] = ok({ received: false, deletion_scheduled_for: null });
+    routes['POST /auth/account/deletion-status'] = ok<Data<'/auth/account/deletion-status', 'post'>>({ received: false, deletion_scheduled_for: null });
     await ask();
     expect(screen.getByRole('alert').textContent).toContain('Check your email or messages.');
     expect(session.endSession).not.toHaveBeenCalled();
@@ -107,12 +109,12 @@ describe('a lost answer to the deletion request', () => {
   });
 });
 
-const visit = { id: 'a1', status: 'PENDING_PAYMENT', payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, starts_at: '2027-01-05T01:00:00Z', timezone: 'Asia/Manila', doctor: { id: 'd1', display_name: 'Dr. Test' }, service: { id: 's1', name: 'Consultation' }, allowed_actions: ['pay'] };
+const visit = anAppointment({ allowed_actions: ['pay'] });
 
 describe('payment screens', () => {
   it('gives each look at a payment a time limit, shorter than the poll (m-3)', async () => {
     const limit = vi.spyOn(AbortSignal, 'timeout');
-    await show(<PaymentPanel appointment={visit as unknown as AppointmentDetail} onChanged={async () => {}} />);
+    await show(<PaymentPanel appointment={visit} onChanged={async () => {}} />);
     expect(limit).toHaveBeenCalledWith(10_000);
     limit.mockRestore();
   });

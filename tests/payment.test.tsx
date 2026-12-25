@@ -2,16 +2,19 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppointmentView } from '@/components/patient/AppointmentView';
 import { SessionProvider } from '@/lib/session';
+import { anAccount, type Data } from './contract';
 
 const ID = '01a1ed01-0000-7000-8000-0000000000a1';
 const soon = new Date(Date.now() + 600_000).toISOString();
-const appointment = { id: ID, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: soon, ends_at: soon, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: soon, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], allowed_actions: ['pay', 'cancel'], doctor_service_mode_id: 'm1' };
+type Detail = Data<'/appointments/{id}'>;
+type Payment = Data<'/appointments/{id}/payment'>;
+const appointment: Detail = { id: ID, reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: soon, ends_at: soon, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: soon, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], reschedule_proposal: null, has_open_reschedule_proposal: false, coverage: null, clinic_payment: null, allowed_actions: ['pay', 'cancel'], doctor_service_mode_id: 'm1' };
 const URL_ = 'https://fake-gateway.invalid/checkout/fake_pay_1';
-const payment = { id: 'pay1', payable_type: 'APPOINTMENT', payable_id: ID, method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT', expires_at: soon, paid_at: null, next_action: { type: 'REDIRECT', url: URL_ } as { type: string; url: string } | null, refund: null as object | null, can_start_payment: false, cancel_requested: false };
-const paid = { ...payment, status: 'PAID', appointment_status: 'CONFIRMED', next_action: null };
+const payment: Payment = { id: 'pay1', payable_type: 'APPOINTMENT', payable_id: ID, method: 'GCASH', amount: { amount: 65000, currency: 'PHP' }, status: 'PENDING', appointment_status: 'PENDING_PAYMENT', under_review: false, expires_at: soon, paid_at: null, next_action: { type: 'REDIRECT', url: URL_ }, refund: null, can_start_payment: false, cancel_requested: false };
+const paid: Payment = { ...payment, status: 'PAID', appointment_status: 'CONFIRMED', next_action: null };
 
 type Reply = [number, object] | 'network';
-const ok = (data: unknown, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
+const ok = <T = never,>(data: NoInfer<T>, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
 const refuse = (status: number, code: string, reason_code?: string): Reply => [status, { success: false, code, message: 'x', errors: {}, reason_code }];
 const none = refuse(404, 'NOT_FOUND');
 const PAYMENT = `GET /appointments/${ID}/payment`;
@@ -22,7 +25,7 @@ let calls: { route: string; key: string | undefined; body: unknown }[];
 
 beforeEach(() => {
   calls = [];
-  routes = { 'GET /auth/me': [ok({ id: 'u1' })], [APPOINTMENT]: [ok(appointment)], [PAYMENT]: [none], 'POST /payments': [ok(payment, 201)] };
+  routes = { 'GET /auth/me': [ok<Data<'/auth/me'>>(anAccount())], [APPOINTMENT]: [ok<Detail>(appointment)], [PAYMENT]: [none], 'POST /payments': [ok<Payment>(payment, 201)] };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const path = new URL(url).pathname.replace('/api/v1', '');
     if (path === '/sanctum/csrf-cookie') return new Response(null, { status: 204 });
@@ -66,8 +69,8 @@ describe('paying for an appointment', () => {
 
   it('shows confirmed only after the server says so, by polling', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    routes[PAYMENT] = [ok(payment), ok(paid)];
-    routes[APPOINTMENT] = [ok(appointment), ok({ ...appointment, status: 'CONFIRMED', hold_expires_at: null })];
+    routes[PAYMENT] = [ok<Payment>(payment), ok<Payment>(paid)];
+    routes[APPOINTMENT] = [ok<Detail>(appointment), ok<Detail>({ ...appointment, status: 'CONFIRMED', hold_expires_at: null })];
     view();
     await screen.findByText(/is not confirmed yet/);
     await act(() => vi.advanceTimersByTimeAsync(12_000));
@@ -77,7 +80,7 @@ describe('paying for an appointment', () => {
   });
 
   it('retries an unknown outcome with the same key and a locked method', async () => {
-    routes['POST /payments'] = ['network', ok(payment, 201)];
+    routes['POST /payments'] = ['network', ok<Payment>(payment, 201)];
     view();
     await pay();
     expect(await screen.findByText(/We do not know whether the payment was started/)).toBeTruthy();
@@ -96,7 +99,7 @@ describe('paying for an appointment', () => {
   });
 
   it('shows the open payment when another method is already in progress', async () => {
-    routes[PAYMENT] = [none, ok(payment)];
+    routes[PAYMENT] = [none, ok<Payment>(payment)];
     routes['POST /payments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'payment_in_progress')];
     view();
     await pay('MAYA');
@@ -104,8 +107,8 @@ describe('paying for an appointment', () => {
     expect(screen.getByText(/Your GCash payment/)).toBeTruthy();
   });
 
-  it.each([['FAILED', /did not go through/], ['EXPIRED', /payment expired/], ['CANCELLED', /was cancelled/]])('shows a %s payment and lets the patient try again', async (status, text) => {
-    routes[PAYMENT] = [ok({ ...payment, status, next_action: null, can_start_payment: true })];
+  it.each<[Payment['status'], RegExp]>([['FAILED', /did not go through/], ['EXPIRED', /payment expired/], ['CANCELLED', /was cancelled/]])('shows a %s payment and lets the patient try again', async (status, text) => {
+    routes[PAYMENT] = [ok<Payment>({ ...payment, status, next_action: null, can_start_payment: true })];
     view();
     expect(await screen.findByText(text)).toBeTruthy();
     await pay('MAYA');
@@ -113,7 +116,7 @@ describe('paying for an appointment', () => {
   });
 
   it('gets the link again with the same method when the server has none', async () => {
-    routes[PAYMENT] = [ok({ ...payment, status: 'INITIATED', next_action: null })];
+    routes[PAYMENT] = [ok<Payment>({ ...payment, status: 'INITIATED', next_action: null })];
     view();
     fireEvent.click(await screen.findByRole('button', { name: 'Get the payment link again' }));
     await screen.findByRole('link', { name: /Open the payment page/ });
@@ -121,7 +124,7 @@ describe('paying for an appointment', () => {
   });
 
   it('never follows a script address', async () => {
-    routes[PAYMENT] = [ok({ ...payment, next_action: { type: 'DEEP_LINK', url: 'javascript:alert(1)' } })];
+    routes[PAYMENT] = [ok<Payment>({ ...payment, next_action: { type: 'DEEP_LINK', url: 'javascript:alert(1)' } })];
     view();
     await screen.findByText(/is not confirmed yet/);
     expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
@@ -137,23 +140,23 @@ describe('paying for an appointment', () => {
   });
 
   it('offers a new booking, not payment, after the reservation ended', async () => {
-    routes[APPOINTMENT] = [ok({ ...appointment, status: 'EXPIRED', hold_expires_at: null })];
+    routes[APPOINTMENT] = [ok<Detail>({ ...appointment, status: 'EXPIRED', hold_expires_at: null })];
     view();
     expect((await screen.findByRole('link', { name: 'Book a new time' })).getAttribute('href')).toBe('/book/d1');
     expect(screen.queryByLabelText('Payment method')).toBeNull();
   });
 
   it('reports a refund as not completed until it is', async () => {
-    routes[APPOINTMENT] = [ok({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
-    routes[PAYMENT] = [ok({ ...paid, appointment_status: 'CANCELLED', refund: { status: 'PROCESSING', reason_code: 'CAPTURE_ON_CANCELLED_BOOKING', amount: payment.amount } })];
+    routes[APPOINTMENT] = [ok<Detail>({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
+    routes[PAYMENT] = [ok<Payment>({ ...paid, appointment_status: 'CANCELLED', refund: { status: 'PROCESSING', reason_code: 'CAPTURE_ON_CANCELLED_BOOKING', amount: payment.amount } })];
     view();
     expect(await screen.findByText(/A refund of ₱650.00 is recorded but not completed yet/)).toBeTruthy();
   });
 
   it('uses a new key after the server showed the payment of a lost request', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    routes['POST /payments'] = ['network', ok(payment, 201)];
-    routes[PAYMENT] = [none, ok(payment), ok({ ...payment, status: 'FAILED', next_action: null, can_start_payment: true })];
+    routes['POST /payments'] = ['network', ok<Payment>(payment, 201)];
+    routes[PAYMENT] = [none, ok<Payment>(payment), ok<Payment>({ ...payment, status: 'FAILED', next_action: null, can_start_payment: true })];
     view();
     await pay();
     await screen.findByText(/is not confirmed yet/);
@@ -165,7 +168,7 @@ describe('paying for an appointment', () => {
   });
 
   it('keeps the key after a concurrent change', async () => {
-    routes['POST /payments'] = [refuse(409, 'CONCURRENT_MODIFICATION'), ok(payment, 201)];
+    routes['POST /payments'] = [refuse(409, 'CONCURRENT_MODIFICATION'), ok<Payment>(payment, 201)];
     view();
     await pay();
     await screen.findByText(/being changed at the same time/);
@@ -184,7 +187,7 @@ describe('paying for an appointment', () => {
   it('pauses polling in a hidden tab, then stops after the limit and says so', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
-    routes[PAYMENT] = [ok(payment)];
+    routes[PAYMENT] = [ok<Payment>(payment)];
     const reads = () => calls.filter((c) => c.route === PAYMENT).length;
     view();
     await screen.findByText(/is not confirmed yet/);
@@ -199,8 +202,8 @@ describe('paying for an appointment', () => {
     hidden.mockRestore();
   });
 
-  it.each([['REDIRECT', 'http://pay.example.test/x'], ['DEEP_LINK', 'intent://pay']])('refuses a %s link to %s and sends the patient to the clinic, not into a retry', async (type, url) => {
-    routes[PAYMENT] = [ok({ ...payment, next_action: { type, url } })];
+  it.each<[NonNullable<Payment['next_action']>['type'], string]>([['REDIRECT', 'http://pay.example.test/x'], ['DEEP_LINK', 'intent://pay']])('refuses a %s link to %s and sends the patient to the clinic, not into a retry', async (type, url) => {
+    routes[PAYMENT] = [ok<Payment>({ ...payment, next_action: { type, url } })];
     view();
     expect(await screen.findByText(/We cannot open this payment link here/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
@@ -208,8 +211,8 @@ describe('paying for an appointment', () => {
   });
 
   it('warns not to pay an open payment on a cancelled booking', async () => {
-    routes[APPOINTMENT] = [ok({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
-    routes[PAYMENT] = [ok({ ...payment, appointment_status: 'CANCELLED', next_action: null })];
+    routes[APPOINTMENT] = [ok<Detail>({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
+    routes[PAYMENT] = [ok<Payment>({ ...payment, appointment_status: 'CANCELLED', next_action: null })];
     view();
     expect(await screen.findByText(/Do not pay on the provider/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Get the payment link again' })).toBeNull();
@@ -223,19 +226,19 @@ describe('paying for an appointment', () => {
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Payment' })).toBeNull());
   });
 
-  it.each([
+  it.each<[NonNullable<Payment['refund']>['status'] | null, RegExp]>([
     [null, /The appointment is cancelled\. Contact the clinic about a refund/],
     ['SUCCEEDED', /₱650.00 was refunded/],
     ['FAILED', /A refund of ₱650.00 did not go through/],
   ])('words a paid, cancelled booking with refund %s', async (refund, text) => {
-    routes[APPOINTMENT] = [ok({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
-    routes[PAYMENT] = [ok({ ...paid, appointment_status: 'CANCELLED', refund: refund && { status: refund, reason_code: 'CAPTURE_ON_CANCELLED_BOOKING', amount: payment.amount } })];
+    routes[APPOINTMENT] = [ok<Detail>({ ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [] })];
+    routes[PAYMENT] = [ok<Payment>({ ...paid, appointment_status: 'CANCELLED', refund: refund && { status: refund, reason_code: 'CAPTURE_ON_CANCELLED_BOOKING', amount: payment.amount } })];
     view();
     expect(await screen.findByText(text)).toBeTruthy();
   });
 
   it('asks for no payment on a free visit', async () => {
-    routes[APPOINTMENT] = [ok({ ...appointment, fee: { amount: 0, currency: 'PHP' } })];
+    routes[APPOINTMENT] = [ok<Detail>({ ...appointment, fee: { amount: 0, currency: 'PHP' } })];
     view();
     await screen.findByRole('heading', { level: 1, name: 'Appointment MCTEST2345' });
     expect(screen.queryByRole('heading', { name: 'Payment' })).toBeNull();
@@ -243,7 +246,7 @@ describe('paying for an appointment', () => {
   });
 
   it('shows no pay form or link, and says so, when the server does not offer pay', async () => {
-    routes[APPOINTMENT] = [ok({ ...appointment, allowed_actions: ['cancel'] })];
+    routes[APPOINTMENT] = [ok<Detail>({ ...appointment, allowed_actions: ['cancel'] })];
     view();
     expect(await screen.findByText(/Online payment is not available right now/)).toBeTruthy();
     expect(screen.queryByLabelText('Payment method')).toBeNull();
@@ -251,8 +254,8 @@ describe('paying for an appointment', () => {
   });
 
   it('keeps an open payment visible without pay, with no payment link or new attempt', async () => {
-    routes[APPOINTMENT] = [ok({ ...appointment, allowed_actions: ['cancel'] })];
-    routes[PAYMENT] = [ok(payment)];
+    routes[APPOINTMENT] = [ok<Detail>({ ...appointment, allowed_actions: ['cancel'] })];
+    routes[PAYMENT] = [ok<Payment>(payment)];
     view();
     expect(await screen.findByText(/Your GCash payment/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
@@ -267,8 +270,8 @@ describe('cancelling an open payment', () => {
   const press = async (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
 
   it('asks first, sends a key, and lets the patient start again only on the server’s answer', async () => {
-    routes[PAYMENT] = [ok(payment)];
-    routes[CANCEL] = [ok({ ...payment, status: 'CANCELLED', next_action: null, can_start_payment: true })];
+    routes[PAYMENT] = [ok<Payment>(payment)];
+    routes[CANCEL] = [ok<Payment>({ ...payment, status: 'CANCELLED', next_action: null, can_start_payment: true })];
     view();
     await screen.findByRole('button', { name: 'Cancel this payment' });
     await press('Cancel this payment');
@@ -280,7 +283,7 @@ describe('cancelling an open payment', () => {
   });
 
   it('says it was already paid, and reads the payment again', async () => {
-    routes[PAYMENT] = [ok(payment), ok(paid)];
+    routes[PAYMENT] = [ok<Payment>(payment), ok<Payment>(paid)];
     routes[CANCEL] = [refuse(409, 'INVALID_STATE_TRANSITION', 'payment_already_paid')];
     view();
     await screen.findByRole('button', { name: 'Cancel this payment' });
@@ -291,9 +294,9 @@ describe('cancelling an open payment', () => {
   });
 
   it('offers neither paying nor cancelling while finance checks a wrong amount', async () => {
-    routes[PAYMENT] = [ok({ ...payment, status: 'FAILED', under_review: true, next_action: null })];
+    routes[PAYMENT] = [ok<Payment>({ ...payment, status: 'FAILED', under_review: true, next_action: null })];
     // What the server sends during a review: `pay` is not offered.
-    routes[APPOINTMENT] = [ok({ ...appointment, allowed_actions: ['cancel'] })];
+    routes[APPOINTMENT] = [ok<Detail>({ ...appointment, allowed_actions: ['cancel'] })];
     view();
     expect(await screen.findByText('We received a payment that does not match the amount. Our finance team is checking it. Do not pay again.')).toBeTruthy();
     expect(screen.queryByText(/did not go through|not available|Try again later/)).toBeNull();
@@ -309,7 +312,7 @@ describe('cancelling an open payment', () => {
   const UNSURE = /We do not know whether the payment was cancelled/;
 
   it('says an unanswered cancel is unknown and repeats it with the same key (review-6w7 m-5)', async () => {
-    routes[PAYMENT] = [ok(payment)];
+    routes[PAYMENT] = [ok<Payment>(payment)];
     routes[CANCEL] = ['network', 'network'];
     view();
     await screen.findByRole('button', { name: 'Cancel this payment' });
@@ -322,7 +325,7 @@ describe('cancelling an open payment', () => {
   });
 
   it('drops the unknown message once the server says the payment is final (n-2)', async () => {
-    routes[PAYMENT] = [ok(payment), ok({ ...payment, status: 'CANCELLED', next_action: null })];
+    routes[PAYMENT] = [ok<Payment>(payment), ok<Payment>({ ...payment, status: 'CANCELLED', next_action: null })];
     routes[CANCEL] = ['network'];
     view();
     await screen.findByRole('button', { name: 'Cancel this payment' });
@@ -332,7 +335,7 @@ describe('cancelling an open payment', () => {
   });
 
   it('says when the provider could not cancel yet, and "Keep it" keeps the keyboard in the section (m-5, n-3)', async () => {
-    routes[PAYMENT] = [ok(payment)];
+    routes[PAYMENT] = [ok<Payment>(payment)];
     routes[CANCEL] = [refuse(409, 'INVALID_STATE_TRANSITION', 'payment_not_cancellable')];
     view();
     await screen.findByRole('button', { name: 'Cancel this payment' });
@@ -344,8 +347,8 @@ describe('cancelling an open payment', () => {
   });
 
   it('a status check asked for before the cancel cannot overwrite its answer (m-5)', async () => {
-    routes[PAYMENT] = [ok(payment)];
-    routes[CANCEL] = [ok({ ...payment, status: 'CANCELLED', next_action: null })];
+    routes[PAYMENT] = [ok<Payment>(payment)];
+    routes[CANCEL] = [ok<Payment>({ ...payment, status: 'CANCELLED', next_action: null })];
     view();
     await screen.findByRole('button', { name: 'Cancel this payment' });
     const real = globalThis.fetch;
@@ -355,7 +358,7 @@ describe('cancelling an open payment', () => {
       if (!held && String(url).endsWith('/payment')) {
         held = true;
         await new Promise<void>((resolve) => { late = resolve; });
-        return Response.json(ok(payment)[1], { status: 200 });
+        return Response.json(ok<Payment>(payment)[1], { status: 200 });
       }
       return real(url, init);
     });
@@ -367,11 +370,11 @@ describe('cancelling an open payment', () => {
 });
 
 describe('the server says whether a new payment can be started (6P-4)', () => {
-  const returned = { ...payment, status: 'REFUNDED', paid_at: soon, next_action: null, refund: { status: 'SUCCEEDED', reason_code: 'PAYMENT_CANCELLED_BY_PAYER', amount: payment.amount } };
+  const returned: Payment = { ...payment, status: 'REFUNDED', paid_at: soon, next_action: null, refund: { status: 'SUCCEEDED', reason_code: 'PAYMENT_CANCELLED_BY_PAYER', amount: payment.amount } };
   const press = async (name: string) => { const button = await screen.findByRole('button', { name }); await act(async () => { fireEvent.click(button); }); };
 
   it('offers a new payment after the cancelled money was returned', async () => {
-    routes[PAYMENT] = [ok({ ...returned, can_start_payment: true })];
+    routes[PAYMENT] = [ok<Payment>({ ...returned, can_start_payment: true })];
     view();
     expect(await screen.findByText(/It was returned in full/)).toBeTruthy();
     await pay('MAYA');
@@ -379,8 +382,8 @@ describe('the server says whether a new payment can be started (6P-4)', () => {
     expect(screen.queryByText(/appointment is confirmed/)).toBeNull();
   });
 
-  it.each([['REFUNDED', returned], ['FAILED', { ...payment, status: 'FAILED', next_action: null }]])('offers none after a %s payment when the server does not', async (_, data) => {
-    routes[PAYMENT] = [ok(data)];
+  it.each<[string, Payment]>([['REFUNDED', returned], ['FAILED', { ...payment, status: 'FAILED', next_action: null }]])('offers none after a %s payment when the server does not', async (_, data) => {
+    routes[PAYMENT] = [ok<Payment>(data)];
     view();
     await screen.findByRole('heading', { name: 'Payment' });
     await screen.findByText(/returned in full|did not go through/);
@@ -388,18 +391,18 @@ describe('the server says whether a new payment can be started (6P-4)', () => {
   });
 
   it('treats a refund closed with no money as none (D-10e)', async () => {
-    const closed = { status: 'CLOSED', reason_code: 'SERVICE_ISSUE', amount: { amount: 0, currency: 'PHP' } };
-    routes[PAYMENT] = [ok({ ...payment, status: 'FAILED', next_action: null, refund: closed, can_start_payment: true })];
+    const closed: NonNullable<Payment['refund']> = { status: 'CLOSED', reason_code: 'SERVICE_ISSUE', amount: { amount: 0, currency: 'PHP' } };
+    routes[PAYMENT] = [ok<Payment>({ ...payment, status: 'FAILED', next_action: null, refund: closed, can_start_payment: true })];
     view();
     expect(await screen.findByText(/did not go through. Your appointment is not confirmed/)).toBeTruthy();
     expect(screen.getByLabelText('Payment method')).toBeTruthy();
     expect(screen.queryByText(/refund|₱0.00/i)).toBeNull();
   });
 
-  const asked = { ...payment, cancel_requested: true, next_action: null };
+  const asked: Payment = { ...payment, cancel_requested: true, next_action: null };
 
   it('says "You asked to cancel" from the server’s flag, also on a fresh load, and gets the link again', async () => {
-    routes[PAYMENT] = [ok(asked)];
+    routes[PAYMENT] = [ok<Payment>(asked)];
     view();
     expect(await screen.findByText(/You asked to cancel this payment/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
@@ -409,7 +412,7 @@ describe('the server says whether a new payment can be started (6P-4)', () => {
   });
 
   it('shows the link and no such claim when the server says no cancel is recorded', async () => {
-    routes[PAYMENT] = [ok(payment)];
+    routes[PAYMENT] = [ok<Payment>(payment)];
     routes['POST /payments/pay1/cancel'] = ['network'];
     view();
     await press('Cancel this payment');
@@ -419,7 +422,7 @@ describe('the server says whether a new payment can be started (6P-4)', () => {
   });
 
   it('keeps no old link when neither the cancel nor the next read is answered', async () => {
-    routes[PAYMENT] = [ok(payment), 'network'];
+    routes[PAYMENT] = [ok<Payment>(payment), 'network'];
     routes['POST /payments/pay1/cancel'] = ['network'];
     view();
     await screen.findByRole('link', { name: /Open the payment page/ });
@@ -431,7 +434,7 @@ describe('the server says whether a new payment can be started (6P-4)', () => {
   });
 
   it('holds back the link of a payment whose cancel got no answer, until the patient goes on with it', async () => {
-    routes[PAYMENT] = [ok(payment), ok(asked)];
+    routes[PAYMENT] = [ok<Payment>(payment), ok<Payment>(asked)];
     routes['POST /payments/pay1/cancel'] = ['network'];
     view();
     await screen.findByRole('link', { name: /Open the payment page/ });
@@ -445,8 +448,8 @@ describe('the server says whether a new payment can be started (6P-4)', () => {
   });
 
   it('says late money is returned after a cancel the server accepted, whatever it closed as', async () => {
-    routes[PAYMENT] = [ok(payment)];
-    routes['POST /payments/pay1/cancel'] = [ok({ ...payment, status: 'EXPIRED', next_action: null, can_start_payment: true })];
+    routes[PAYMENT] = [ok<Payment>(payment)];
+    routes['POST /payments/pay1/cancel'] = [ok<Payment>({ ...payment, status: 'EXPIRED', next_action: null, can_start_payment: true })];
     view();
     await press('Cancel this payment');
     await press('Yes, cancel the payment');

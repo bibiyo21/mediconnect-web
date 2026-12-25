@@ -14,10 +14,12 @@ const named = (route: string) => headers[route] ?? null;
 let session: ReturnType<typeof useSession>;
 let other: BroadcastChannel;
 
-const ok = (data: unknown): [number, unknown] => [200, { success: true, data }];
-const me = (id: string) => ok({ id });
+import { aProfile, anAccount, type Cookie, type Data } from './contract';
+
+const ok = <T = never,>(data: NoInfer<T>): [number, unknown] => [200, { success: true, data }];
+const me = (id: string) => ok<Data<'/auth/me'>>(anAccount({ id }));
 const DOWN: [number, unknown] = [503, { success: false, message: 'down' }];
-const profile = { id: 'p1', first_name: 'Ana', middle_name: null, last_name: 'Testpatient', date_of_birth: '1990-05-17', sex: null, preferred_language: 'en', emergency_contact: null, address: null };
+const profile = aProfile({ first_name: 'Ana', date_of_birth: '1990-05-17' });
 const hold = () => { let answer!: (r: [number, unknown]) => void; const reply = new Promise<[number, unknown]>((r) => { answer = r; }); return { reply, answer }; };
 const sent = (route: string) => calls.filter((c) => c === route).length;
 
@@ -26,7 +28,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn(), push: 
 beforeEach(() => {
   calls = [];
   headers = {};
-  routes = { 'GET /auth/me': me('ana'), 'GET /patients/me': ok(profile), 'GET /sanctum/csrf-cookie': [204, null], 'PATCH /patients/me': ok(profile), 'POST /auth/logout': ok(null) };
+  routes = { 'GET /auth/me': me('ana'), 'GET /patients/me': ok<Data<'/patients/me'>>(profile), 'GET /sanctum/csrf-cookie': [204, null], 'PATCH /patients/me': ok<Data<'/patients/me'>>(profile), 'POST /auth/logout': ok<Data<'/auth/logout', 'post'>>({}) };
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
     const route = `${init.method ?? 'GET'} ${new URL(url).pathname.replace('/api/v1', '')}`;
     calls.push(route);
@@ -190,7 +192,7 @@ describe('the account named on every request (review-6w8 M-1)', () => {
 
   it('tells other windows as soon as a sign-in is accepted, even when the check then fails (fix 3)', async () => {
     routes['GET /auth/me'] = [401, { message: 'Unauthenticated.' }];
-    routes['POST /auth/login'] = ok({ mfa: { setup_required: false } });
+    routes['POST /auth/login'] = ok<Cookie<Data<'/auth/login', 'post'>>>({ user: anAccount(), device_id: 'd1', mfa: { setup_required: false, setup_url: null } });
     const heard = vi.fn();
     other.addEventListener('message', heard);
     await act(async () => { render(<SessionProvider><SignInForm /></SessionProvider>); });
@@ -226,7 +228,7 @@ describe('asking to delete the account', () => {
     await act(async () => { await session.signOut(); });
     routes['GET /auth/me'] = me('ben');
     await act(async () => { await session.refresh(); });
-    await act(async () => { answer.answer(ok({ deletion_scheduled_for: '2027-01-22T00:00:00Z' })); });
+    await act(async () => { answer.answer(ok<Data<'/auth/account/deletion-request', 'post'>>({ deletion_scheduled_for: '2027-01-22T00:00:00Z' })); });
     expect(session.status).toBe('signedIn');
     expect(session.account?.id).toBe('ben');
     expect(session.notice).toBeNull();

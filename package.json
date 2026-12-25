@@ -4,10 +4,10 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "node scripts/check-shared.mjs && next build",
     "start": "next start",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node scripts/check-shared.mjs && tsc --noEmit",
     "test": "vitest run",
     "e2e": "playwright test",
     "e2e:shots": "SHOTS=1 playwright test",

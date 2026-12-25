@@ -8,6 +8,10 @@ pnpm dev                       # http://localhost:3000
 pnpm test && pnpm typecheck && pnpm lint && pnpm build
 ```
 
+The app is built against `../shared` (mediconnect-shared). `./shared-commit` records the commit it was built and tested with; `typecheck` and `build` refuse any other, and uncommitted changes under `shared/packages`. After building and testing with a newer one: `pnpm -C ../shared build`, then `git -C ../shared rev-parse HEAD > shared-commit`, and commit that file.
+
+Made-up API answers in tests (`tests/`, `e2e/`) are typed from the same contract (`tests/contract.ts`), so a renamed or missing field fails `pnpm typecheck`.
+
 Phase 1 is a shell: layout, home page and draft legal pages. Doctor, clinic and specialty pages arrive with search (Phase 3). Security headers are set in `next.config.ts`. Specification: [mediconnect-docs](https://github.com/bibiyo21/mediconnect-docs).
 
 ## Error reporting (Sentry)

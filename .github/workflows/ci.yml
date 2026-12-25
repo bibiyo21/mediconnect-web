@@ -25,9 +25,13 @@ jobs:
         with:
           path: web
       # Apps link to ../shared packages (link: dependencies) until they are published.
+      # The shared commit this app records (./shared-commit, checked by scripts/check-shared.mjs).
+      - id: shared
+        run: echo "commit=$(cat shared-commit)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           repository: bibiyo21/mediconnect-shared
+          ref: ${{ steps.shared.outputs.commit }}
           path: shared
       - uses: pnpm/action-setup@v4
         with:

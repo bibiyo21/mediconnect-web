@@ -14,7 +14,7 @@ import { SlotPicker } from '@/components/patient/SlotPicker';
 import { MoneyLines, UnpaidNotice, WaitingNotice } from '@/components/patient/VisitMoney';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, del, get, post, userMessage } from '@/lib/api';
-import { formatFee, formatWhen, HOLD_ENDED, inDoubt, STATUS_LABELS, UNKNOWN_HOLD, useHoldRequest, useIdempotencyKey, type Appointment, type Dependent, type Hold } from '@/lib/appointments';
+import { formatFee, formatWhen, HOLD_ENDED, inDoubt, paysAtClinic, STATUS_LABELS, UNKNOWN_HOLD, useHoldRequest, useIdempotencyKey, type Appointment, type Dependent, type Hold } from '@/lib/appointments';
 import { COVERAGE_PENDING, NOT_ON_REGISTER } from '@/lib/hmo';
 import { NEXT_OPEN_DAYS, nextOpenWindow, openSlots, type AvailabilitySlot } from '@/lib/availability';
 import { signInHref, withNext } from '@/lib/next';
@@ -26,7 +26,7 @@ type Location = { id: string; label: string };
 type Props = { doctorId: string; doctorName: string; services: Service[]; locations: Location[] };
 
 /** The terms of the held time for one way of paying. `data` null: the server has none, so booking is as before. */
-type TermsState = { payer: 'SELF_PAY' | 'HMO' } & ({ data: Terms | null } | { error: string } | { loading: true });
+type TermsState = { payer: 'SELF_PAY' | 'HMO' } & ({ data: Terms | null } | { failed: true } | { loading: true });
 
 /** What was held, as it was when the hold was asked for. The check screen reads only this, never the choices. */
 type Held = Hold & { slot: AvailabilitySlot; patientId: string; patientName: string };
@@ -185,7 +185,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         return 'gone';
       }
       if (error instanceof ApiError && error.status === 401) void refresh();
-      setTerms({ payer: who, error: userMessage(error) });
+      setTerms({ payer: who, failed: true });
       return undefined;
     }
   };
@@ -318,6 +318,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           <MoneyLines visit={booked} />
         </dl>
         <WaitingNotice visit={booked} />
+        {confirmed && paysAtClinic(booked) ? <p className="notice" role="note">You pay at the clinic. You do not pay anything online.</p> : null}
         {booked.payer_type === 'HMO' ? <p className="notice notice--warning" role="status">{COVERAGE_PENDING}</p> : null}
         <p>
           {unpaid && payable === true
@@ -347,8 +348,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     const button = current ? bookLabel(current, option) : !hmo && !free && info.fee ? 'Reserve this time' : 'Book this time';
     // The terms give the price: shown under them for a priced self-pay visit, and as the listed fee for an HMO one.
     const priced = !hmo && !!current && current.consultation_fee.amount > 0;
-    const termsError = !off && terms?.payer === payer && 'error' in terms ? terms.error : null;
-    const reading = !off && !current && !termsError;
+    const termsFailed = !off && terms?.payer === payer && 'failed' in terms;
+    const reading = !off && !current && !termsFailed;
     return (
       <section className="detail-section wrap" aria-labelledby="review">
         <h2 id="review" ref={stepHeading} tabIndex={-1}>Check and book</h2>
@@ -388,9 +389,9 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
           </Notice>
         ) : null}
         {reading ? <p role="status" className="muted">Checking the price and terms…</p> : null}
-        {termsError ? (
+        {termsFailed ? (
           <>
-            <Notice tone="error">We could not check the price and terms of this booking, so it cannot be booked yet. {termsError}</Notice>
+            <Notice tone="error">We could not check the price and terms of this booking, so it cannot be booked yet.</Notice>
             <Button variant="secondary" onClick={() => void loadTerms(hold, payer)}>Check the terms again</Button>
           </>
         ) : null}

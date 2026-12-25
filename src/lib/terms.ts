@@ -50,19 +50,26 @@ export function freeCancelText({ free_cancel_until: until }: Terms['cancellation
 }
 
 const WAYS: Record<PaymentChoice, string> = { CLINIC: 'Paying at the clinic', RESERVATION_FEE: 'Paying the reservation fee online', FULL_ONLINE: 'Paying all online' };
-/** An amount of nothing is "none": "Free" would read as the visit being free. */
-const orNone = (amount: Terms['total_due']) => (amount.amount === 0 ? 'none' : formatFee(amount));
+/** The name of each amount of a way to pay: what is paid online, then at the clinic. Null: that way has no such amount. */
+const AMOUNTS: Record<PaymentChoice, [string | null, string | null]> = {
+  CLINIC: [null, 'Pay at the clinic'],
+  RESERVATION_FEE: ['Pay the reservation fee, online', 'Pay the reservation fee, at the clinic'],
+  FULL_ONLINE: ['Pay everything online', null],
+};
 
 /** What a patient would notice between two readings, for "the terms changed". */
 export function termsChanges(before: Terms, after: Terms, timeZone: string): string[] {
   const out: string[] = [];
-  const money = (name: string, was: Terms['total_due'], now: Terms['total_due'], text = formatFee) => {
-    if (was.amount !== now.amount) out.push(`${name}: was ${text(was)}, now ${text(now)}`);
+  // An amount of nothing is "none": "Free" would read as the visit being free.
+  const say = (amount: Terms['total_due']) => (amount.amount === 0 ? 'none' : formatFee(amount));
+  const money = (name: string | null, was: Terms['total_due'], now: Terms['total_due']) => {
+    if (name && was.amount !== now.amount) out.push(`${name}: was ${say(was)}, now ${say(now)}`);
   };
   money('Consultation fee', before.consultation_fee, after.consultation_fee);
   // An HMO visit shows no amounts beyond the listed fee; its rules can change all the same.
   if (after.payer_type !== 'HMO') {
-    money('Reservation fee', before.reservation_fee, after.reservation_fee, orNone);
+    money('Reservation fee', before.reservation_fee, after.reservation_fee);
+    money('Follow-up reduction', before.follow_up_reduction, after.follow_up_reduction);
     money('Total for this visit', before.total_due, after.total_due);
   }
   const approvalChange = (now: boolean) => `${now ? 'now needs' : 'no longer needs'} the clinic’s approval.`;
@@ -71,8 +78,9 @@ export function termsChanges(before: Terms, after: Terms, timeZone: string): str
     const was = before.payment_options.find((o) => o.choice === option.choice);
     if (!was) out.push(`${name} is now offered.`);
     else {
-      if (was.online_due.amount !== option.online_due.amount) out.push(`${name}: the amount now was ${orNone(was.online_due)}, now ${orNone(option.online_due)}.`);
-      if (was.at_clinic_due.amount !== option.at_clinic_due.amount) out.push(`${name}: the amount at the clinic was ${orNone(was.at_clinic_due)}, now ${orNone(option.at_clinic_due)}.`);
+      const [online, atClinic] = AMOUNTS[option.choice];
+      money(online, was.online_due, option.online_due);
+      money(atClinic, was.at_clinic_due, option.at_clinic_due);
       if (needsApproval(before, was) !== needsApproval(after, option)) out.push(`${name} ${approvalChange(needsApproval(after, option))}`);
     }
   }

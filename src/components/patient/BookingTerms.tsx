@@ -28,8 +28,6 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
   const online = option ? option.choice !== 'CLINIC' : terms.payment_options.some((o) => o.choice !== 'CLINIC');
   const reduction = terms.follow_up_reduction;
   const fee = terms.reservation_fee;
-  const cancelText = freeCancelText(terms.cancellation, timeZone);
-  const cancelIfOnline = !option && terms.payment_options.some((o) => o.choice === 'CLINIC');
 
   return (
     <>
@@ -76,11 +74,9 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
         <p className="notice" role="note">You pay at the clinic. You do not pay anything online.</p>
       ) : null}
       {priced && online ? (
-        <p>
-          {cancelIfOnline ? `If you pay online: ${cancelText.charAt(0).toLowerCase()}${cancelText.slice(1)}` : cancelText}
-        </p>
+        <p>{freeCancelText(terms.cancellation, timeZone)}</p>
       ) : priced ? (
-        <p>You did not pay anything online, so there is nothing to refund.</p>
+        <p>You do not pay anything online, so there is nothing to refund if you cancel.</p>
       ) : null}
     </>
   );

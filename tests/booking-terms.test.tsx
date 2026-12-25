@@ -39,6 +39,8 @@ const refuse = (status: number, code: string, message: string, reason_code?: str
 
 const TERMS = 'GET /availability/holds/r1/terms';
 const NOTHING = 'You did not pay anything online, so there is nothing to refund.';
+const WILL_NOT = 'You do not pay anything online, so there is nothing to refund if you cancel.';
+const AT_CLINIC = 'You pay at the clinic. You do not pay anything online.';
 const PAYS = 'Your visit is confirmed only after you pay online. If you do not pay in time, the time is released and you do not have a visit. Online payment is still being set up and may not work yet.';
 let routes: Record<string, Reply[]>;
 let calls: { route: string; key: string | undefined; body: unknown; query: string }[];
@@ -120,7 +122,7 @@ describe('a failed terms read', () => {
   ])('is an error with a retry after %s, never the old flow', async (_, reply) => {
     routes[TERMS] = [reply, ok<Terms>(terms())];
     await review();
-    expect((await screen.findByRole('alert')).textContent).toContain('We could not check the price and terms');
+    expect((await screen.findByRole('alert')).textContent).toBe('We could not check the price and terms of this booking, so it cannot be booked yet.');
     const button = screen.getByRole('button', { name: 'Reserve this time' }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
@@ -178,11 +180,12 @@ describe('before booking', () => {
     expect(screen.queryByRole('radio', { name: /Pay/ })).toBeNull();
     expect(page()).toContain('How you payPay at the clinic');
     expect(page()).toContain('Reservation feeNone');
-    expect(page()).toContain(NOTHING);
-    expect(page().replace(NOTHING, '')).not.toMatch(/refund/i);
+    expect(page()).toContain(WILL_NOT);
+    expect(page().replace(WILL_NOT, '')).not.toMatch(/refund/i);
     expect(page()).not.toContain('confirmed only after you pay');
     await press('Book this time');
     await screen.findByRole('heading', { name: 'Appointment confirmed' });
+    expect(screen.getByText(AT_CLINIC)).toBeTruthy();
     expect(sent('POST /appointments')[0].body).toEqual({ reservation_id: 'r1', payer_type: 'SELF_PAY', accepted_terms: 'hash-1', payment_choice: 'CLINIC' });
     expect(page()).toContain('To pay at the clinic₱1,000.00');
   });
@@ -260,7 +263,8 @@ describe('sending the booking', () => {
     await press('Reserve this time');
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('The price or rules changed, so nothing was booked. Check the changes, then try again.');
-    expect(alert.textContent).toContain('Paying the reservation fee online: the amount now was ₱200.00, now ₱300.00.');
+    expect(alert.textContent).toContain('Pay the reservation fee, online: was ₱200.00, now ₱300.00');
+    expect(alert.textContent).toContain('Pay the reservation fee, at the clinic: was ₱800.00, now ₱700.00');
     expect(alert.textContent).toContain('Reservation fee: was ₱200.00, now ₱300.00');
     expect(sent('POST /appointments')).toHaveLength(1);
     expect(screen.getByRole('radio', { name: /Pay the reservation fee:/ })).toHaveProperty('checked', false);
@@ -566,6 +570,36 @@ it.each<[number, number, string]>([
   await press('Reserve this time');
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toContain(line);
+});
+
+// check-fees26 wording: every money line has one form, and an amount of nothing is "none".
+it.each<[string, Partial<Terms>, Partial<Terms>, string[]]>([
+  ['the follow-up reduction and the total', {}, { follow_up_reduction: php(20000), total_due: php(80000) }, ['Follow-up reduction: was none, now ₱200.00', 'Total for this visit: was ₱1,000.00, now ₱800.00']],
+  ['paying everything online', {}, { payment_options: [feeOnline, { ...allOnline, online_due: php(120000) }] }, ['Pay everything online: was ₱1,000.00, now ₱1,200.00']],
+  ['paying at the clinic', { payment_options: [atClinic, allOnline] }, { consultation_fee: php(0), payment_options: [{ ...atClinic, at_clinic_due: php(0) }, allOnline] }, ['Consultation fee: was ₱1,000.00, now none', 'Pay at the clinic: was ₱1,000.00, now none']],
+])('lists a change of %s', async (_, was, now, lines) => {
+  routes[TERMS] = [ok<Terms>(terms(was)), ok<Terms>(terms({ ...was, ...now, terms_hash: 'hash-2' }))];
+  routes['POST /appointments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'The terms changed.', 'terms_changed')];
+  await review();
+  await pick(/Pay everything online/);
+  await press('Reserve this time');
+  const items = [...(await screen.findByRole('alert')).querySelectorAll('li')].map((li) => li.textContent);
+  for (const line of lines) expect(items).toContain(line);
+});
+
+it('says the free-cancellation sentence as it is where one way is at the clinic', async () => {
+  routes[TERMS] = [ok<Terms>(terms({ payment_options: [atClinic, allOnline] }))];
+  await review();
+  await screen.findByRole('radio', { name: /Pay at the clinic/ });
+  expect(screen.getByText(/^You can cancel for free until /)).toBeTruthy();
+  expect(page()).not.toContain('If you pay online');
+});
+
+it('shows a waived follow-up fee as waived, with why', async () => {
+  routes[TERMS] = [ok<Terms>(terms({ reservation_fee: php(0), follow_up_reduction: php(20000), payment_options: [atClinic] }))];
+  await review();
+  await screen.findByText('Follow-up visit: you do not pay the ₱200.00 reservation fee, because our records show an earlier completed visit.');
+  expect(page()).toContain('Reservation feeWaived');
 });
 
 // B-2 (qa-fees26): where every way to pay is online, the button reserves before a way is chosen.

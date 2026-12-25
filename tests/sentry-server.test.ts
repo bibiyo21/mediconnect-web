@@ -64,6 +64,12 @@ const places: [string, () => void, () => unknown][] = [
     error.message = 'y';
     return error;
   }],
+  ['a file name from a message that was changed afterwards', () => {}, () => {
+    const error = new Error(`x\n    at f (/a/node_modules/${MARKER}.js:3:4)`);
+    void error.stack;
+    error.message = 'y';
+    return error;
+  }],
   // The source lines around the throw are this file, marker and all.
   ['source lines', () => {}, () => new Error('x') /* ZZTYPED */],
 ];

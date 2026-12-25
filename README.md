@@ -23,8 +23,11 @@ safe fields just before it is sent (`src/lib/sentry.ts`, `tests/sentry.test.ts`)
 - **Not sent:** error messages, addresses, query strings, anything typed or clicked, console output, variables,
   cookies, other headers, bodies, account or IP, screenshots, replay, performance traces.
 
-A frame is kept only for a file of the site's build, at a position the message does not mention; function names are
-dropped if the message was changed after the error was made.
+A frame is kept only for a file of the site's build, at a position the message does not mention. If the message was
+changed after the error was made, the server sends no frames and the browser sends them without function names.
+
+One gap is accepted (verify-phone20 V-3): if the message is later cut to its own first line, a later line of the old
+message that looks like a stack line can still put a word in the report, as a function or file name.
 
 `@sentry/node` installs Sentry's build tools with it (`@sentry/bundler-plugins`, and `sentry`, licence FSL-1.1:
 source-available, not open source). The site does not import them and the server build does not carry them.

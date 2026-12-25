@@ -100,10 +100,16 @@ function staleStack(error: unknown, depth = 0): boolean {
   return [cause, ...(Array.isArray(errors) ? errors : [])].some((inner) => inner instanceof Error && staleStack(inner, depth + 1));
 }
 
-/** For `beforeSend`, the one place that still has the error itself: names are dropped when a stack is stale. */
-export function dropStaleNames<E extends { exception?: { values?: { stacktrace?: { frames?: { function?: string }[] } }[] } }>(event: E, error: unknown): E {
+/**
+ * For `beforeSend`, the one place that still has the error itself. When a stack is stale, the browser drops the
+ * function names; the server drops the frames, because a file name there can be any word too (verify-phone20 V-3).
+ */
+export function dropStaleNames<E extends { exception?: { values?: { stacktrace?: { frames?: { function?: string }[] } }[] } }>(event: E, error: unknown, runtime: Runtime = 'browser'): E {
   if (staleStack(error)) {
-    for (const value of event.exception?.values ?? []) for (const frame of value.stacktrace?.frames ?? []) delete frame.function;
+    for (const value of event.exception?.values ?? []) {
+      if (runtime === 'node' && value.stacktrace) value.stacktrace.frames = [];
+      for (const frame of value.stacktrace?.frames ?? []) delete frame.function;
+    }
   }
   return event;
 }

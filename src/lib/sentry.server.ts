@@ -7,7 +7,7 @@ export function start(makeTransport: typeof makeNodeTransport = makeNodeTranspor
   init({
     ...sentryOptions('node', makeTransport),
     integrations: [linkedErrorsIntegration(), dedupeIntegration()],
-    beforeSend: (event, hint) => dropStaleNames(event, hint.originalException),
+    beforeSend: (event, hint) => dropStaleNames(event, hint.originalException, 'node'),
     enableOpenTelemetrySetup: false,
     enableRuntimeChannelInjection: false,
     spotlight: false,

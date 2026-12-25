@@ -25,7 +25,7 @@ const base: Detail = {
   patient: { id: 'p1', first_name: LONG, last_name: LONG }, doctor: { id: DOCTOR, display_name: `Dr. ${LONG}` },
   location: { id: LOCATION, name: LONG, clinic_id: 'c1', clinic_name: `${LONG} Medical and Diagnostic Center` }, service: { id: 'sv1', name: `${LONG} consultation` },
   payer_type: 'SELF_PAY', fee: { amount: 65000, currency: 'PHP' }, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, doctor_service_mode_id: 'm1',
-  hold_expires_at: null, has_open_reschedule_proposal: false, history: [], allowed_actions: [], reschedule_proposal: null, coverage: null, clinic_payment: null,
+  hold_expires_at: null, has_open_reschedule_proposal: false, reservation_fee_waived_by_clinic: false, history: [], allowed_actions: [], reschedule_proposal: null, coverage: null, clinic_payment: null,
 };
 
 async function mockApi(page: Page, options: { signedIn?: boolean; book?: [number, string, string][]; lostHold?: boolean; confirmed?: boolean; move?: [number, string, string, string?][]; payment?: boolean; proposal?: boolean; refundChanges?: boolean } = {}) {

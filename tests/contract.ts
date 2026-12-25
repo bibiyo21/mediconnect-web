@@ -47,7 +47,7 @@ export const anAppointment = (over: Partial<Data<'/appointments/{id}'>> = {}): D
   id: 'a1', reference_code: 'MCTEST2345', status: 'PENDING_PAYMENT', consultation_type: 'IN_PERSON', starts_at: '2027-01-05T01:00:00Z', ends_at: '2027-01-05T01:20:00Z', timezone: 'Asia/Manila',
   patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: null, service: { id: 's1', name: 'Consultation' }, payer_type: 'SELF_PAY',
   fee: { amount: 65000, currency: 'PHP' }, hold_expires_at: null, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null,
-  has_open_reschedule_proposal: false, history: [], allowed_actions: [], reschedule_proposal: null, coverage: null, clinic_payment: null, doctor_service_mode_id: 'm1', ...over,
+  has_open_reschedule_proposal: false, reservation_fee_waived_by_clinic: false, history: [], allowed_actions: [], reschedule_proposal: null, coverage: null, clinic_payment: null, doctor_service_mode_id: 'm1', ...over,
 });
 
 /**

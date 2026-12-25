@@ -363,6 +363,31 @@ describe('a visit', () => {
     expect(screen.getByRole('button', { name: 'Yes, cancel it' }).closest('form')!.textContent!.replace(NOTHING, '')).not.toMatch(/refund/i);
   });
 
+  // N-3 (check-fees26): the fee was waived while the patient paid, then the money arrived.
+  const money: Data<'/appointments/{id}/payment'> = { id: 'pay1', payable_type: 'APPOINTMENT', payable_id: 'a1', method: 'GCASH', amount: php(20000), status: 'PAID', appointment_status: 'CONFIRMED', under_review: false, can_start_payment: false, cancel_requested: false, expires_at: holdEnds, paid_at: holdEnds, next_action: null, refund: { status: 'REQUESTED', amount: php(20000), reason_code: 'CAPTURE_ON_CANCELLED_BOOKING' } };
+  const NEUTRAL = 'Cancelling will not open a refund request. If you have paid, contact the clinic.';
+  const question = async (over: Partial<Detail>, reply: Reply) => {
+    routes['GET /appointments/a1/payment'] = [reply];
+    await view({ status: 'CONFIRMED', allowed_actions: ['cancel'], cancellation_preview: { refund_eligibility: null, refund_request_amount: null, free_cancel_until: null }, ...over });
+    await press('Cancel appointment');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Yes, cancel it' })).toHaveProperty('disabled', false));
+    return screen.getByRole('button', { name: 'Yes, cancel it' }).closest('form')!.textContent!;
+  };
+
+  it.each<[string, Partial<Detail>, Reply]>([
+    ['a payment was received for a visit now paid at the clinic', { due_at_clinic: php(100000) }, ok<Data<'/appointments/{id}/payment'>>(money)],
+    ['the payment cannot be read', { due_at_clinic: php(100000) }, 'network'],
+    ['a payment was received and is going back', { paid_online: php(0), due_online: php(20000), due_at_clinic: php(80000) }, ok<Data<'/appointments/{id}/payment'>>(money)],
+  ])('never says that nothing was paid online where %s', async (_, over, reply) => {
+    const text = await question(over, reply);
+    expect(text).toContain(NEUTRAL);
+    expect(text).not.toMatch(/did not pay anything|have not received/);
+  });
+
+  it('still says that nothing was paid where the payment was started and never arrived', async () => {
+    expect(await question({ due_at_clinic: php(100000) }, ok<Data<'/appointments/{id}/payment'>>({ ...money, status: 'EXPIRED', paid_at: null, refund: null }))).toContain(NOTHING);
+  });
+
   it('offers no move where the server offers none, and explains a refused move', async () => {
     routes['GET /appointments/a1/payment'] = [noPayment];
     await view({ status: 'CONFIRMED', allowed_actions: ['cancel'] });

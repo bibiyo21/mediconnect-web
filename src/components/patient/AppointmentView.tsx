@@ -10,8 +10,8 @@ import { RescheduleProposal } from '@/components/patient/RescheduleProposal';
 import { MoneyLines, WaitingNotice } from '@/components/patient/VisitMoney';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
-import { cancellationOutcome, formatDate, formatFee, formatWhen, inDoubt, statusLabel, unanswered, unpaidMessage, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
-import { useSession } from '@/lib/session';
+import { cancellationOutcome, formatDate, formatFee, formatWhen, inDoubt, showsNothingPaid, statusLabel, unanswered, unpaidMessage, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
+import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
 type Reason = components['schemas']['CancelAppointmentRequest']['reason'];
 
@@ -26,12 +26,22 @@ const REASONS: [Reason, string][] = [
 const CANCEL_CLOSED = 'This appointment can no longer be cancelled here, because it has started or you are checked in. Contact the clinic.';
 const CANCEL_GONE = 'This appointment changed and can no longer be cancelled. Its current status is shown below.';
 
+/** Whether money arrived for the visit, from its payment. Only the API's own "no payment" answers no; a failed read cannot. */
+async function mayHavePaid(id: string): Promise<boolean> {
+  try {
+    const payment = await get('/appointments/{id}/payment', { params: { id }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    return payment.paid_at !== null || payment.refund !== null || payment.under_review;
+  } catch (error) {
+    return !(error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND');
+  }
+}
+
 export function AppointmentView({ id }: { id: string }) {
   const { refresh } = useSession();
   const [data, setData] = useState<AppointmentDetail | 'loading' | 'missing' | { error: string }>('loading');
   const [asking, setAsking] = useState(false);
   // The outcome on screen in the cancel confirmation. A copy, so a background reload cannot change it unnoticed.
-  const [shown, setShown] = useState<'reading' | 'failed' | { preview: CancellationPreview | null }>('reading');
+  const [shown, setShown] = useState<'reading' | 'failed' | { preview: CancellationPreview | null; maybePaid: boolean }>('reading');
   const [changed, setChanged] = useState(false);
   // Only the latest read of the outcome counts; closing the confirmation drops it.
   const reading = useRef(0);
@@ -72,7 +82,12 @@ export function AppointmentView({ id }: { id: string }) {
       const fresh = (await get('/appointments/{id}', { params: { id } })) as AppointmentDetail;
       if (mine !== reading.current) return;
       setData(fresh);
-      if (fresh.allowed_actions.includes('cancel')) return setShown({ preview: fresh.cancellation_preview ?? null });
+      if (fresh.allowed_actions.includes('cancel')) {
+        const preview = fresh.cancellation_preview ?? null;
+        const maybePaid = !!preview && !preview.refund_request_amount && showsNothingPaid(fresh) && (await mayHavePaid(id));
+        if (mine === reading.current) setShown({ preview, maybePaid });
+        return;
+      }
       setAsking(false);
       setUnknown(false);
       key.settle();
@@ -229,7 +244,7 @@ export function AppointmentView({ id }: { id: string }) {
                 <p><Button type="button" variant="secondary" onClick={() => void readOutcome()}>Check again</Button></p>
               </>
             ) : null}
-            {typeof shown === 'object' && shown.preview ? <p className="notice notice--warning" role="status">{cancellationOutcome(shown.preview, a.fee, a)}</p> : null}
+            {typeof shown === 'object' && shown.preview ? <p className="notice notice--warning" role="status">{cancellationOutcome(shown.preview, a.fee, a, shown.maybePaid)}</p> : null}
             <SelectField label="Reason" value={reason} autoFocus disabled={unknown} onChange={(e) => setReason(e.target.value as Reason)} error={errors.reason}>
               <option value="">Choose a reason</option>
               {REASONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}

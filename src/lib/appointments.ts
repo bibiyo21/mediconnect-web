@@ -103,14 +103,20 @@ export function statusLabel(a: { status: Appointment['status']; cancellation_rea
   return unanswered(a) ? 'Not answered in time' : STATUS_LABELS[a.status];
 }
 
-/** What cancelling would do about money. Worded only from `refund_request_amount`: a request staff decide, never money sent. */
-export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }, visit: Money = {}): string {
+/** True where the visit's own figures would let a screen say that nothing was paid online. A waived fee paid late looks like this too. */
+export const showsNothingPaid = (a: Money) => paysAtClinic(a) || a.paid_online?.amount === 0;
+
+/**
+ * What cancelling would do about money. Worded only from `refund_request_amount`: a request staff decide, never money sent.
+ * `maybePaid`: the payment shows money received, or could not be read, so it is not said that nothing was paid.
+ */
+export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }, visit: Money = {}, maybePaid = false): string {
   if (preview.refund_request_amount) {
     return `Cancelling will open a refund request for ${formatFee(preview.refund_request_amount)}. Staff must approve it before any money is returned.`;
   }
   if (fee.amount === 0) return 'This appointment has no fee.';
-  if (paysAtClinic(visit)) return 'You did not pay anything online, so there is nothing to refund.';
-  if (visit.paid_online?.amount === 0) return 'We have not received an online payment for this visit. If you have paid, contact the clinic.';
+  if (!maybePaid && paysAtClinic(visit)) return 'You did not pay anything online, so there is nothing to refund.';
+  if (!maybePaid && visit.paid_online?.amount === 0) return 'We have not received an online payment for this visit. If you have paid, contact the clinic.';
   const ended = preview.refund_eligibility === 'NONE' ? 'The free cancellation period has ended. ' : '';
   return `${ended}Cancelling will not open a refund request. If you have paid, contact the clinic.`;
 }

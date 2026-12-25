@@ -26,6 +26,11 @@ Two cases are accepted (verify-signin23, orchestrator decision 2026-12-25):
 - **Two tabs:** an older press in one tab can still win over a newer one in another. Both tabs then show the same person; nothing is mixed.
 - **Older cookie already in the browser, newer press refused:** the page says signed out, and after a reload the older person is signed in. The page starts over for that one account, never a mix.
 
+Also accepted (check-clients26 F-4 and F-5, orchestrator decision 2026-12-25):
+
+- **"Try signing out again" while two-step setup is under way in the console** (opened from this page) ends that setup session, which has to be started again. Nothing is mixed or shown.
+- **Another tab signing in, its cookie already here but not yet its answer:** the press can sign that person out; their tab says the browser did not keep them signed in. Narrow, nothing mixed.
+
 ## Error reporting (Sentry)
 
 Off unless `NEXT_PUBLIC_SENTRY_DSN` is set when the site is built (see `.env.example`). Without it the SDK is

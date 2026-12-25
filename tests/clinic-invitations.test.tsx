@@ -25,7 +25,7 @@ beforeEach(() => vi.resetAllMocks());
 
 describe('the notice', () => {
   it('leads to the invitations, without an id in the address, for every kind of account', () => {
-    for (const other of [false, true]) expect(notificationHref({ type: 'clinics.member_invited', data: { invitation_id: 'i1' } } as never, other)).toBe('/account/clinic-invitations');
+    for (const other of [false, true]) expect(notificationHref({ type: 'clinics.member_invited', data: { invitation_id: 'i1' } } satisfies Pick<Schema<'NotificationResource'>, 'type' | 'data'> as never, other)).toBe('/account/clinic-invitations');
   });
 });
 

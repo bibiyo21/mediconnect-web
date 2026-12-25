@@ -11,7 +11,7 @@ const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Acces
 const account = (id: string, first: string) => anAccount({ id, email: `${first.toLowerCase()}.testpatient@example.test`, profile: { first_name: first, middle_name: null, last_name: 'Testpatient' } });
 const note = (n: number, extra: Partial<Note> = {}): Note => ({
   id: `01a1ff01-0000-7000-8000-00000000000${n}`, type: 'appointments.confirmed', title: `Appointment confirmed ${n}`, body: 'Open the app for details.',
-  data: { appointment_id: '01a1ef01-0000-7000-8000-00000000a001' } as Note['data'], read_at: null, created_at: '2026-12-20T01:00:00Z', ...extra,
+  data: { appointment_id: '01a1ef01-0000-7000-8000-00000000a001' }, read_at: null, created_at: '2026-12-20T01:00:00Z', ...extra,
 });
 
 async function mockApi(page: Page, options: { items?: Note[]; fail?: boolean } = {}) {

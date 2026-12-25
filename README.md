@@ -21,7 +21,7 @@ Phase 1 is a shell: layout, home page and draft legal pages. Doctor, clinic and 
 - The sign-out of a session that still owes two-step setup is stopped by a newer press, or by a sign-in in another tab.
 - An aborted sign-in that the server still completes stays open there until it expires: the site has no token to end it.
 
-Two cases are accepted (verify-signin23, owner-side decision 2026-12-25):
+Two cases are accepted (verify-signin23, orchestrator decision 2026-12-25):
 
 - **Two tabs:** an older press in one tab can still win over a newer one in another. Both tabs then show the same person; nothing is mixed.
 - **Older cookie already in the browser, newer press refused:** the page says signed out, and after a reload the older person is signed in. The page starts over for that one account, never a mix.

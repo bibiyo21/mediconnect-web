@@ -47,13 +47,14 @@ export function freeCancelText({ free_cancel_until: until, free_cancellation_hou
 /** What a patient would notice between two readings, for "the terms changed". */
 export function termsChanges(before: Terms, after: Terms, timeZone: string): string[] {
   const out: string[] = [];
-  const money = (name: string, was: Terms['total_due'], now: Terms['total_due']) => {
-    if (was.amount !== now.amount) out.push(`${name}: was ${formatFee(was)}, now ${formatFee(now)}`);
+  const money = (name: string, was: Terms['total_due'], now: Terms['total_due'], text = formatFee) => {
+    if (was.amount !== now.amount) out.push(`${name}: was ${text(was)}, now ${text(now)}`);
   };
   money('Consultation fee', before.consultation_fee, after.consultation_fee);
   // An HMO visit shows no amounts beyond the listed fee; its rules can change all the same.
   if (after.payer_type !== 'HMO') {
-    money('Reservation fee', before.reservation_fee, after.reservation_fee);
+    // No reservation fee is "none": "Free" would read as the visit being free.
+    money('Reservation fee', before.reservation_fee, after.reservation_fee, (fee) => (fee.amount === 0 ? 'none' : formatFee(fee)));
     money('Total for this visit', before.total_due, after.total_due);
   }
   const ways = (t: Terms) => t.payment_options.map((o) => `${optionLabel(o)}${o.approval_mode === 'MANUAL' ? ', after the clinic approves' : ''}`).join('; ');

@@ -506,3 +506,18 @@ it('writes a changed free-cancellation time in the time zone of the clinic', asy
   await press('Reserve this time');
   expect((await screen.findByRole('alert')).textContent).toMatch(/Free cancellation now ends .*Jan 3, 2027, 10:00 AM \(Asia\/Tokyo\)/);
 });
+
+// B-1 (qa-fees26): a reservation fee of nothing is "none", not "Free".
+it.each<[number, number, string]>([
+  [0, 20000, 'Reservation fee: was none, now ₱200.00'],
+  [20000, 0, 'Reservation fee: was ₱200.00, now none'],
+])('says that the reservation fee changed from %i to %i', async (was, now, line) => {
+  const own = (amount: number, hash: string) => terms({ terms_hash: hash, reservation_fee: php(amount), payment_options: [amount ? feeOnline : atClinic, allOnline] });
+  routes[TERMS] = [ok<Terms>(own(was, 'hash-1')), ok<Terms>(own(now, 'hash-2'))];
+  routes['POST /appointments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'The terms changed.', 'terms_changed')];
+  await review();
+  await pick(/Pay everything online/);
+  await press('Reserve this time');
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain(line);
+});

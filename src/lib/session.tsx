@@ -111,7 +111,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const announce = useCallback(() => {
     channel.current?.postMessage('changed');
     stopLeaving();
-    if (who.current) startSignIn();
+    // Also when nobody was known: a second sign-in still on its way is dropped here, before its cookie can arrive.
+    startSignIn();
     who.current = undefined;
     refusedAccount.current = null;
     signedInAgain();

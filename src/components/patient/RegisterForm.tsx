@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/components/ui';
-import { ApiError, post, serverFieldErrors, userMessage } from '@/lib/api';
+import { ApiError, newAttempt, post, serverFieldErrors, userMessage } from '@/lib/api';
 import { afterSignIn, withNext } from '@/lib/next';
 import { useSession } from '@/lib/session';
 import { codeError, contactBody, contactError, detailsErrors, RESEND_SECONDS, type Details, type Errors } from '@/lib/validation';
@@ -161,7 +161,7 @@ export function RegisterForm() {
         verification_token: token,
         accept_privacy_notice_version: LEGAL_VERSIONS.privacyNotice,
         accept_terms_version: LEGAL_VERSIONS.terms,
-      });
+      }, { signal: newAttempt() });
       announce();
       // Signed in: the effect above moves to the account page.
       const result = await refresh();

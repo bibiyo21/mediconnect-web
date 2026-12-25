@@ -19,6 +19,8 @@ export const SIGNED_OUT = 'You have signed out.';
 export const SIGNED_OUT_BROWSER = 'You are signed out of this browser.';
 /** Time limit for a session check, a sign-out and other requests a person waits on. */
 export const REQUEST_TIMEOUT_MS = 10_000;
+/** Windows of this browser say on this channel that who is signed in changed. */
+export const SESSION_CHANNEL = 'mediconnect-session';
 
 interface SessionValue {
   status: SessionStatus;
@@ -69,7 +71,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const channel = useRef<BroadcastChannel | null>(null);
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
-    const opened = (channel.current = new BroadcastChannel('mediconnect-session'));
+    const opened = (channel.current = new BroadcastChannel(SESSION_CHANNEL));
     deletion.tell = (news: DeletionNews) => opened.postMessage(news);
     return () => {
       deletion.tell = null;

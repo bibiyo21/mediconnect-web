@@ -14,6 +14,18 @@ Made-up API answers in tests (`tests/`, `e2e/`) are typed from the same contract
 
 Phase 1 is a shell: layout, home page and draft legal pages. Doctor, clinic and specialty pages arrive with search (Phase 3). Security headers are set in `next.config.ts`. Specification: [mediconnect-docs](https://github.com/bibiyo21/mediconnect-docs).
 
+## Signing in
+
+- **The most recent press wins.** A new press of Sign in, Verify or Create account aborts the one before it (`newAttempt` in `src/lib/api.ts`), so an older answer signs nobody in, also when the newer press is refused. The button is off while its own press waits, so Enter twice sends one request.
+- A sign-in that succeeds also drops every other request still open (`announce` in `src/lib/session.tsx`).
+- The sign-out of a session that still owes two-step setup is stopped by a newer press, or by a sign-in in another tab.
+- An aborted sign-in that the server still completes stays open there until it expires: the site has no token to end it.
+
+Two cases are accepted (verify-signin23, owner-side decision 2026-12-25):
+
+- **Two tabs:** an older press in one tab can still win over a newer one in another. Both tabs then show the same person; nothing is mixed.
+- **Older cookie already in the browser, newer press refused:** the page says signed out, and after a reload the older person is signed in. The page starts over for that one account, never a mix.
+
 ## Error reporting (Sentry)
 
 Off unless `NEXT_PUBLIC_SENTRY_DSN` is set when the site is built (see `.env.example`). Without it the SDK is

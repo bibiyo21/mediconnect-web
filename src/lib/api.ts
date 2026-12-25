@@ -55,6 +55,18 @@ export function startSignIn(): void {
   open.clear();
 }
 
+let attempt: AbortController | null = null;
+
+/**
+ * One press of Sign in, Verify or Create account: the most recent press wins. The signal of the press before it is
+ * aborted, so its answer, and its cookie, never arrive, whether the newer press is then accepted or refused.
+ */
+export function newAttempt(): AbortSignal {
+  attempt?.abort();
+  attempt = new AbortController();
+  return attempt.signal;
+}
+
 export class SignInChanged extends Error {
   constructor() {
     super('Who is signed in changed, so this was stopped.');

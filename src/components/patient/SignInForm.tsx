@@ -5,9 +5,9 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
 import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState, TextField, useFocusFirstError } from '@/components/ui';
-import { ApiError, post, serverFieldErrors, userMessage, type PostData } from '@/lib/api';
+import { ApiError, newAttempt, post, serverFieldErrors, userMessage, type PostData } from '@/lib/api';
 import { afterSignIn, withNext } from '@/lib/next';
-import { REQUEST_TIMEOUT_MS, SIGNED_OUT, SIGNED_OUT_BROWSER, useSession } from '@/lib/session';
+import { REQUEST_TIMEOUT_MS, SESSION_CHANNEL, SIGNED_OUT, SIGNED_OUT_BROWSER, useSession } from '@/lib/session';
 import type { Errors } from '@/lib/validation';
 
 type LoginData = PostData<'/auth/login'> | PostData<'/auth/mfa/verify'>;
@@ -25,14 +25,30 @@ function webAddress(value: string | null): string | null {
 }
 const STILL_SIGNED_IN = 'We could not finish signing you out of this browser, so the session can stay open until it expires.';
 
-/** Ends the server session; false when it may still be open. */
-async function endSession(): Promise<boolean> {
+/**
+ * Ends the server session; false when it may still be open. A newer sign-in, pressed here (`newer`) or accepted in
+ * another window, stops it: an answer that came after would take that person's cookie. There is then nothing left
+ * to try again, as trying would sign the newer person out.
+ */
+async function endSession(newer: AbortSignal): Promise<boolean> {
+  const stop = new AbortController();
+  let replaced = false;
+  const replace = () => {
+    replaced = true;
+    stop.abort();
+  };
+  newer.addEventListener('abort', replace);
+  const windows = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(SESSION_CHANNEL);
+  windows?.addEventListener('message', (event) => event.data === 'changed' && replace());
+  AbortSignal.timeout(REQUEST_TIMEOUT_MS).addEventListener('abort', () => stop.abort());
   try {
-    await post('/auth/logout', undefined, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    await post('/auth/logout', undefined, { signal: stop.signal });
     return true;
   } catch (error) {
     // 401: there is no session left to end.
-    return error instanceof ApiError && error.status === 401;
+    return replaced || (error instanceof ApiError && error.status === 401);
+  } finally {
+    windows?.close();
   }
 }
 
@@ -75,7 +91,7 @@ export function SignInForm() {
     }
   };
 
-  const finish = async (data: LoginData) => {
+  const finish = async (data: LoginData, press: AbortSignal) => {
     if ('mfa_required' in data) {
       setPassword('');
       setChallengeId(data.mfa_challenge_id);
@@ -84,7 +100,7 @@ export function SignInForm() {
     announce();
     if (data.mfa.setup_required) {
       // The server has opened a session limited to MFA setup, which this site cannot do: close it.
-      const closed = await endSession();
+      const closed = await endSession(press);
       setPassword('');
       setChallengeId(null);
       setCode('');
@@ -105,13 +121,14 @@ export function SignInForm() {
     if (!password) missing.password = 'Enter your password.';
     if (Object.keys(missing).length > 0) return setErrors(missing);
     void run(async () => {
-      await finish(await post('/auth/login', { identifier: identifier.trim(), password }));
+      const press = newAttempt();
+      await finish(await post('/auth/login', { identifier: identifier.trim(), password }, { signal: press }), press);
     }, { identifier: 'identifier', password: 'password' });
   };
 
   const retrySignOut = async () => {
     setBusy(true);
-    setLeftOpen(!(await endSession()));
+    setLeftOpen(!(await endSession(newAttempt())));
     setBusy(false);
   };
 
@@ -123,7 +140,8 @@ export function SignInForm() {
     void run(async () => {
       // Six digits is an authenticator code; anything else is one of the saved recovery codes.
       const body = { mfa_challenge_id: challengeId as string, ...(/^\d{6}$/.test(value) ? { code: value } : { recovery_code: value }) };
-      await finish(await post('/auth/mfa/verify', body));
+      const press = newAttempt();
+      await finish(await post('/auth/mfa/verify', body, { signal: press }), press);
     }, { code: 'code', recovery_code: 'code' });
   };
 

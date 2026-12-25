@@ -88,6 +88,16 @@ export const setSessionCheck = (check: SessionCheck | null) => {
 /** The check failed, so nothing was sent. Not an unknown outcome: the request never left. */
 export const notConfirmed = () => new ApiError(0, 'We could not confirm who is signed in, so nothing was sent. Check your connection and try again.', {}, 'SESSION_UNCONFIRMED');
 
+/**
+ * For the page that takes over when the whole site fails (app/global-error.tsx). The session provider is gone with
+ * the rest, so nobody is watching who is signed in: whatever was on its way is dropped, and no write leaves until a
+ * provider is back. Without this a waiting write would go out naming no account (lib/session.tsx removes its check).
+ */
+export function stopWrites(): void {
+  startSignIn();
+  setSessionCheck({ account: () => null, confirm: (write) => (write ? Promise.reject(notConfirmed()) : undefined), changed: () => {} });
+}
+
 type Envelope<T> = { data?: T; meta?: { next_cursor?: string | null; unread_count?: number; last_page?: number }; message?: string; errors?: Record<string, string[]>; code?: string; reason_code?: string };
 
 /** Returns the envelope; throws ApiError for any refusal. Network failures reject as they are. */

@@ -150,6 +150,18 @@ function flaky(url) {
   return !rest ? ok({ ...clinic, id }) : ok([]);
 }
 
+// A profile the page cannot draw the first time it is asked for, and can afterwards (global-error.spec.ts).
+// 203, not 200: Next keeps only a 200. Each project uses its own id.
+const HEALING_ID = /^\/api\/v1\/doctors\/(01a1ed01-0000-7000-8000-7\d{11})(\/services)?$/;
+function healing(url) {
+  const [, id, rest] = HEALING_ID.exec(url.pathname) ?? [];
+  if (!id) return null;
+  if (rest) return ok(services);
+  if (seen.has(id)) return ok({ ...doctor, id });
+  seen.add(id);
+  return [203, ok({ display_name: 'ZZTYPED' })];
+}
+
 // The browser calls search directly (the backend allows the site's origin the same way, config/cors.php).
 const cors = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Headers': 'Accept, Content-Type, X-Account-Id', Vary: 'Origin' };
 
@@ -163,7 +175,7 @@ createServer((req, res) => {
   }
   const delay = delayFor(url);
   if (delay === null) return;
-  const answer = match ? match[1](url) : flaky(url);
+  const answer = match ? match[1](url) : (healing(url) ?? flaky(url));
   const [status, body] = Array.isArray(answer) ? answer : [answer || url.pathname === '/health' ? 200 : 404, answer ?? { success: false, message: 'Not found.', errors: {}, code: 'NOT_FOUND' }];
   setTimeout(() => {
     res.writeHead(status, { 'Content-Type': 'application/json', ...cors });

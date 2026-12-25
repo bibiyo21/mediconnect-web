@@ -73,7 +73,7 @@ describe('the page shown when the site itself fails', () => {
   it('says nothing of the error or of anybody being told, takes focus and names itself', async () => {
     vi.stubEnv('NEXT_PUBLIC_SENTRY_DSN', '');
     const { default: GlobalError } = await import('@/app/global-error');
-    render(<GlobalError error={new Error('member ZZTYPED not found')} reset={() => {}} />, { container: document as unknown as HTMLElement });
+    render(<GlobalError error={new Error('member ZZTYPED not found')} />, { container: document as unknown as HTMLElement });
 
     expect(document.body.textContent).not.toMatch(/ZZTYPED|notified/i);
     expect(screen.getByRole('heading', { name: 'Something went wrong' })).toBe(document.activeElement);

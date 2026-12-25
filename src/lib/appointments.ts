@@ -44,13 +44,13 @@ export const formatDate = (iso: string, timeZone = 'Asia/Manila') => inZone(iso,
 export const formatWhen = (iso: string, timeZone = 'Asia/Manila') => `${formatDate(iso, timeZone)}, ${formatTime(iso, timeZone)} (${zoneName(timeZone)})`;
 
 /** What an unpaid booking really is. Shown after booking and on the appointment page. Never promise that paying will work: no real provider is live yet (D-05). */
-export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, now: Date = serverNow()): string {
+export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, now: Date = serverNow(), thenApproval = false): string {
   const base = 'You do not have a visit yet: this is not confirmed until your payment is.';
   const next = 'If you cannot pay online, contact the clinic.';
   if (!holdExpiresAt) return `${base} ${next}`;
   const at = formatWhen(holdExpiresAt, timeZone);
   return Date.parse(holdExpiresAt) > now.getTime()
-    ? `${base} The time is reserved until ${at}, then it is released. ${next}`
+    ? `${base} The time is reserved until ${at}, then it is released. ${next}${thenApproval ? ' After you pay, the clinic must still approve your request.' : ''}`
     : `${base} The reservation ended at ${at}, so the time is being released. Book again, or contact the clinic.`;
 }
 
@@ -84,34 +84,74 @@ export function moneyLines(a: Money & Pick<Appointment, 'status'>): [string, str
 export const paysAtClinic = (a: Money) => a.due_at_clinic !== undefined && a.paid_online === undefined;
 
 /** The wait for the clinic's answer, or null when the visit is not waiting. */
-export function waitingNote(a: Pick<Appointment, 'status' | 'confirm_by' | 'timezone'>, now: Date = serverNow()): string | null {
+export function waitingNote(a: Pick<Appointment, 'status' | 'confirm_by' | 'timezone' | 'paid_online'>, now: Date = serverNow()): string | null {
   if (a.status !== 'PENDING_CONFIRMATION') return null;
   const base = 'Your visit is not confirmed yet.';
   if (!a.confirm_by) return `${base} The clinic has not answered.`;
   const at = formatWhen(a.confirm_by, a.timezone);
-  return Date.parse(a.confirm_by) > now.getTime()
-    ? `${base} The clinic has until ${at} to answer. If it does not, the request ends.`
-    : `The clinic had until ${at} to answer. This request is ending. You do not have a visit.`;
+  const paid = !!a.paid_online && a.paid_online.amount > 0;
+  if (Date.parse(a.confirm_by) <= now.getTime()) {
+    return `The clinic had until ${at} to answer. This request is ending. You do not have a visit.${paid ? ' All the money you paid is returned.' : ''}`;
+  }
+  return paid
+    ? `We received your payment. ${base} The clinic has until ${at} to answer. If it does not, the request ends and all the money you paid is returned.`
+    : `${base} The clinic has until ${at} to answer. If it does not, the request ends.`;
 }
 
-/** The clinic never answered. Only the single read says so (its history). */
-export const unanswered = (a: { status: Appointment['status']; history?: { to_status: string; reason: string | null }[] }) =>
-  a.status === 'EXPIRED' && !!a.history?.some((h) => h.to_status === 'EXPIRED' && h.reason === 'APPROVAL_EXPIRED');
+/** Why a request ended without a visit: the clinic turned it down, never answered, or could no longer answer. */
+const ENDED = {
+  BOOKING_DECLINED: { label: 'Declined by the clinic', text: 'The clinic declined this request.' },
+  CLINIC_DID_NOT_ANSWER: { label: 'Not answered in time', text: 'The clinic did not answer in time, so this request ended.' },
+  PAYMENT_TOO_LATE_FOR_CLINIC: { label: 'Paid too late', text: 'Your payment came too late for the clinic to answer before the visit, so this request ended.' },
+};
 
-export function statusLabel(a: { status: Appointment['status']; cancellation_reason?: string | null; history?: { to_status: string; reason: string | null }[] }): string {
-  if (a.status === 'CANCELLED' && a.cancellation_reason === 'BOOKING_DECLINED') return 'Declined by the clinic';
-  return unanswered(a) ? 'Not answered in time' : STATUS_LABELS[a.status];
+type Ending = {
+  status: Appointment['status'];
+  cancellation_reason?: string | null;
+  expiry_reason?: Appointment['expiry_reason'];
+  history?: { to_status: string; reason: string | null }[];
+};
+
+function ending(a: Ending): (typeof ENDED)[keyof typeof ENDED] | null {
+  if (a.status === 'CANCELLED') return a.cancellation_reason === 'BOOKING_DECLINED' ? ENDED.BOOKING_DECLINED : null;
+  if (a.status !== 'EXPIRED') return null;
+  if (a.expiry_reason) return ENDED[a.expiry_reason];
+  // Without the server's reason, the history of the single read says that the clinic never answered.
+  return a.history?.some((h) => h.to_status === 'EXPIRED' && h.reason === 'APPROVAL_EXPIRED') ? ENDED.CLINIC_DID_NOT_ANSWER : null;
+}
+
+export const statusLabel = (a: Ending) => ending(a)?.label ?? STATUS_LABELS[a.status];
+
+/** What the refund record shows about the money, and nothing where it shows no return under way or done. */
+function returned(refund: Payment['refund']): string {
+  if (refund?.status === 'SUCCEEDED') return ' The money you paid was returned.';
+  return refund?.status === 'APPROVED' || refund?.status === 'PROCESSING' ? ' The money you paid is being returned.' : '';
+}
+
+/** The whole sentence for a request that ended, or null. `refund` is the payment's: without it nothing is said about money. */
+export function endedText(a: Ending, refund: Payment['refund'] = null): string | null {
+  const why = ending(a);
+  return why ? `${why.text} You do not have a visit.${returned(refund)}` : null;
+}
+
+/** For a visit whose fee the clinic's staff waived. Not for one that waits or will not take place: nothing is to be paid then. */
+export function waivedNote(a: Pick<Appointment, 'status' | 'reservation_fee_waived_by_clinic'>): string | null {
+  const paid: Appointment['status'][] = ['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'COMPLETED', 'INTERRUPTED'];
+  return a.reservation_fee_waived_by_clinic && paid.includes(a.status) ? 'The clinic waived the reservation fee. You pay at the clinic.' : null;
 }
 
 /** True where the visit's own figures would let a screen say that nothing was paid online. A waived fee paid late looks like this too. */
 export const showsNothingPaid = (a: Money) => paysAtClinic(a) || a.paid_online?.amount === 0;
 
 /**
- * What cancelling would do about money. Worded only from `refund_request_amount`: a request staff decide, never money sent.
+ * What cancelling would do about money. Worded only from `refund_request_amount`: a request staff decide, except while the visit
+ * waits for the clinic.
  * `maybePaid`: the payment shows money received, or could not be read, so it is not said that nothing was paid.
  */
-export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }, visit: Money = {}, maybePaid = false): string {
+export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }, visit: Money & { status?: Appointment['status'] } = {}, maybePaid = false): string {
   if (preview.refund_request_amount) {
+    // While the clinic has not answered, the money goes back by itself.
+    if (visit.status === 'PENDING_CONFIRMATION') return `Cancelling returns all the money you paid: ${formatFee(preview.refund_request_amount)}.`;
     return `Cancelling will open a refund request for ${formatFee(preview.refund_request_amount)}. Staff must approve it before any money is returned.`;
   }
   if (fee.amount === 0) return 'This appointment has no fee.';

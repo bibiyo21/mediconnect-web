@@ -3,7 +3,7 @@
 /** What a self-pay visit costs, how it can be paid, and what booking and cancelling it mean. All from the server's terms. */
 import { useEffect, useRef } from 'react';
 import { formatFee } from '@/lib/appointments';
-import { freeCancelText, needsApproval, optionLabel, PAYMENT_CONFIRMS, type PaymentChoice, type PaymentOption, type Terms } from '@/lib/terms';
+import { cancelBeforeAndAfterApproval, freeCancelText, needsApproval, optionLabel, PAID_THEN_APPROVED, paidThenApproved, PAYMENT_CONFIRMS, type PaymentChoice, type PaymentOption, type Terms } from '@/lib/terms';
 
 type Props = {
   terms: Terms;
@@ -23,6 +23,7 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
   }, [missing]);
 
   const approval = needsApproval(terms, option);
+  const byHand = paidThenApproved(terms, option);
   const priced = terms.consultation_fee.amount > 0;
   const several = terms.payment_options.length > 1;
   const online = option ? option.choice !== 'CLINIC' : terms.payment_options.some((o) => o.choice !== 'CLINIC');
@@ -64,7 +65,9 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
           ) : null}
         </>
       ) : null}
-      {option && option.choice !== 'CLINIC' ? (
+      {byHand ? (
+        <p className="notice notice--warning" role="note">{PAID_THEN_APPROVED}</p>
+      ) : option && option.choice !== 'CLINIC' ? (
         <p className="notice notice--warning" role="note">
           {PAYMENT_CONFIRMS}
         </p>
@@ -74,7 +77,7 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
         <p className="notice" role="note">You pay at the clinic. You do not pay anything online.</p>
       ) : null}
       {priced && online ? (
-        <p>{freeCancelText(terms.cancellation, timeZone)}</p>
+        <p>{(byHand ? cancelBeforeAndAfterApproval : freeCancelText)(terms.cancellation, timeZone)}</p>
       ) : priced ? (
         <p>You do not pay anything online, so there is nothing to refund if you cancel.</p>
       ) : null}

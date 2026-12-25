@@ -10,11 +10,12 @@ import { useEffect, useState } from 'react';
 import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState } from '@/components/ui';
 import { ApiError, get } from '@/lib/api';
-import { formatFee, formatWhen, STATUS_LABELS, statusLabel, type AppointmentDetail, type Payment } from '@/lib/appointments';
+import { endedText, formatFee, formatWhen, statusLabel, type AppointmentDetail, type Payment } from '@/lib/appointments';
 import { signInHref } from '@/lib/next';
 import { useSession } from '@/lib/session';
 import { outcomeText, UNDER_REVIEW } from './PaymentPanel';
 import { useAccountData } from './useAccountData';
+import { WaitingNotice, WaivedNotice } from './VisitMoney';
 
 const TITLE = 'Your payment';
 
@@ -111,13 +112,18 @@ function Payments() {
 
 function Found({ payment, appointment: a }: { payment: Payment; appointment: AppointmentDetail | null }) {
   const when = a ? formatWhen(a.starts_at, a.timezone) : null;
+  // The visit where it was read and agrees with the payment; otherwise what the payment itself says about it.
+  const visit = a && a.status === payment.appointment_status ? a : { status: payment.appointment_status, expiry_reason: payment.expiry_reason };
+  const ended = endedText(visit, payment.refund);
   return (
     <div className="directory-card">
       <h2>{when ?? 'Your latest payment'}</h2>
       {a ? <p>{a.doctor.display_name} · {a.service.name}</p> : <p className="muted">We could not load the visit details just now.</p>}
       <p role="status">{payment.under_review ? UNDER_REVIEW : outcomeText(payment, payment.appointment_status)}{!payment.under_review && payment.status === 'PENDING' ? ' If you have paid, do not pay again.' : ''}</p>
       {payment.due_at_clinic && payment.due_at_clinic.amount > 0 ? <p>{formatFee(payment.due_at_clinic)} is to be paid at the clinic.</p> : null}
-      <p className="muted">Visit: {a && a.status === payment.appointment_status ? statusLabel(a) : STATUS_LABELS[payment.appointment_status]}</p>
+      {ended ? <p>{ended}</p> : null}
+      {a ? <><WaitingNotice visit={a} /><WaivedNotice visit={a} /></> : null}
+      <p className="muted">Visit: {statusLabel(visit)}</p>
       {payment.can_start_payment ? <p>You can start a new payment from this visit, while the time is still reserved.</p> : null}
       <Link href={`/account/appointments/${payment.payable_id}`}>Open this visit{when ? <span className="sr-only">: {when}</span> : null}</Link>
     </div>

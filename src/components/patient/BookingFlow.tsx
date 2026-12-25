@@ -19,7 +19,7 @@ import { COVERAGE_PENDING, NOT_ON_REGISTER } from '@/lib/hmo';
 import { NEXT_OPEN_DAYS, nextOpenWindow, openSlots, type AvailabilitySlot } from '@/lib/availability';
 import { signInHref, withNext } from '@/lib/next';
 import { useSession } from '@/lib/session';
-import { bookLabel, PAYMENT_CONFIRMS, readTerms, termsChanges, type PaymentChoice, type Terms } from '@/lib/terms';
+import { bookLabel, paidThenApproved, PAYMENT_CONFIRMS, readTerms, termsChanges, type PaymentChoice, type Terms } from '@/lib/terms';
 
 type Service = { id: string; name: string; minutes: number; fee: string };
 type Location = { id: string; label: string };
@@ -32,6 +32,7 @@ type TermsState = { payer: 'SELF_PAY' | 'HMO' } & ({ data: Terms | null } | { fa
 type Held = Hold & { slot: AvailabilitySlot; patientId: string; patientName: string };
 
 const CHECK_MINE = 'Check My appointments before booking again.';
+const OUT_OF_DATE = 'This page is out of date, so nothing was booked. Reload the page, then try again.';
 const unknownBooking = (button: string) => `We do not know whether your booking was made. Press "${button}" again (it will not book twice), or check My appointments.`;
 
 export function BookingFlow(props: Props) {
@@ -54,6 +55,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const [payer, setPayer] = useState<'SELF_PAY' | 'HMO'>('SELF_PAY');
   const [cardId, setCardId] = useState('');
   const [booked, setBooked] = useState<Appointment | null>(null);
+  // The accepted terms say that the clinic approves after the online payment. The booking's own answer does not.
+  const [thenApproval, setThenApproval] = useState(false);
   // Whether the server offers payment for the booking. Unknown until the detail answers; the link waits for a yes.
   const [payable, setPayable] = useState<boolean | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -229,11 +232,15 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
       const data = await post('/appointments', body, { idempotencyKey: bookKey.keyFor(JSON.stringify(body)) });
       bookKey.settle();
       if (leaving) setMessage('Your earlier request had booked this visit, so the time was not released. To give it up, open the appointment and cancel it.');
+      setThenApproval(!!current && paidThenApproved(current, option));
       setBooked(data);
     } catch (error) {
       bookKey.settle(error);
       if (error instanceof ApiError && error.status === 401) void refresh();
-      if (error instanceof ApiError && error.reasonCode === 'terms_changed' && current) {
+      if (error instanceof ApiError && error.reasonCode === 'update_required') {
+        setBookUnknown(false);
+        setMessage(OUT_OF_DATE);
+      } else if (error instanceof ApiError && error.reasonCode === 'terms_changed' && current) {
         // Nothing was booked. Read them again and ask again; the next press is a new request.
         setBookUnknown(false);
         setChoice('');
@@ -307,7 +314,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
       <section className="detail-section wrap" aria-labelledby="result">
         <h2 id="result" ref={stepHeading} tabIndex={-1}>{confirmed ? 'Appointment confirmed' : STATUS_LABELS[booked.status]}</h2>
         {message ? <Notice>{message}</Notice> : null}
-        {unpaid ? <UnpaidNotice visit={booked} role="status" /> : null}
+        {unpaid ? <UnpaidNotice visit={booked} role="status" thenApproval={thenApproval} /> : null}
         <dl className="facts">
           <dt>Reference</dt><dd>{booked.reference_code}</dd>
           <dt>Status</dt><dd>{STATUS_LABELS[booked.status]}</dd>

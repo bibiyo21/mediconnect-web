@@ -7,10 +7,10 @@ import { CoveragePanel } from '@/components/patient/CoveragePanel';
 import { MoveAppointment } from '@/components/patient/MoveAppointment';
 import { PaymentPanel } from '@/components/patient/PaymentPanel';
 import { RescheduleProposal } from '@/components/patient/RescheduleProposal';
-import { MoneyLines, UnpaidNotice, WaitingNotice } from '@/components/patient/VisitMoney';
+import { MoneyLines, UnpaidNotice, WaitingNotice, WaivedNotice } from '@/components/patient/VisitMoney';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
-import { ApiError, get, post, userMessage } from '@/lib/api';
-import { cancellationOutcome, formatDate, formatFee, formatWhen, inDoubt, showsNothingPaid, statusLabel, unanswered, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
+import { ApiError, get, isNotFound, post, userMessage } from '@/lib/api';
+import { cancellationOutcome, endedText, formatDate, formatFee, formatWhen, inDoubt, showsNothingPaid, statusLabel, useIdempotencyKey, type AppointmentDetail, type CancellationPreview, type Payment } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
 type Reason = components['schemas']['CancelAppointmentRequest']['reason'];
@@ -32,7 +32,7 @@ async function mayHavePaid(id: string): Promise<boolean> {
     const payment = await get('/appointments/{id}/payment', { params: { id }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     return payment.paid_at !== null || payment.refund !== null || payment.under_review;
   } catch (error) {
-    return !(error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND');
+    return !isNotFound(error);
   }
 }
 
@@ -47,6 +47,8 @@ export function AppointmentView({ id }: { id: string }) {
   const reading = useRef(0);
   const askHeading = useRef<HTMLHeadingElement>(null);
   const [moving, setMoving] = useState(false);
+  // The payment as its panel last read it: only its refund record may say what happens to the money.
+  const [payment, setPayment] = useState<Payment | null>(null);
   // The id of the offer whose confirmation is open; it counts only while that offer is still shown.
   const [answering, setAnswering] = useState<string | null>(null);
   const [reason, setReason] = useState<Reason | ''>('');
@@ -166,6 +168,7 @@ export function AppointmentView({ id }: { id: string }) {
   };
 
   const a = data;
+  const ended = endedText(a, payment?.refund);
   const confirming = Boolean(a.reschedule_proposal && answering === a.reschedule_proposal.id);
   return (
     <div className="wrap">
@@ -174,11 +177,8 @@ export function AppointmentView({ id }: { id: string }) {
       {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
       {a.status === 'PENDING_PAYMENT' ? <UnpaidNotice visit={a} role="note" /> : null}
       <WaitingNotice visit={a} />
-      {statusLabel(a) === 'Declined by the clinic' || unanswered(a) ? (
-        <p className="notice notice--warning" role="note">
-          {unanswered(a) ? 'The clinic did not answer in time, so this request ended.' : 'The clinic declined this request.'} You do not have a visit. <Link href={`/book/${a.doctor.id}`}>Book another time</Link>
-        </p>
-      ) : null}
+      {ended ? <p className="notice notice--warning" role="note">{ended} <Link href={`/book/${a.doctor.id}`}>Book another time</Link></p> : null}
+      <WaivedNotice visit={a} />
       {a.needs_rescheduling ? <p className="notice notice--warning" role="note">The clinic changed its schedule and this appointment needs a new time. {a.reschedule_proposal ? 'See the proposed time below.' : a.allowed_actions.includes('reschedule') ? 'Move it below, or contact the clinic.' : 'Contact the clinic.'}</p> : null}
       {a.reschedule_proposal && !moving && !asking ? (
         <RescheduleProposal
@@ -213,7 +213,7 @@ export function AppointmentView({ id }: { id: string }) {
 
       {a.clinic_payment ? <ClinicPaymentLine payment={a.clinic_payment} timezone={a.timezone} /> : null}
 
-      {a.payer_type === 'SELF_PAY' && a.fee.amount > 0 ? <PaymentPanel appointment={a} onChanged={load} /> : null}
+      {a.payer_type === 'SELF_PAY' && a.fee.amount > 0 ? <PaymentPanel appointment={a} onChanged={load} onRead={setPayment} /> : null}
 
       {a.allowed_actions.includes('reschedule') && !asking && !confirming ? (
         moving ? (

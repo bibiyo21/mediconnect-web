@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@/components/ui';
 import { ApiError, getPage, userMessage } from '@/lib/api';
-import { formatWhen, moneyLines, statusLabel, waitingNote, type Appointment } from '@/lib/appointments';
+import { formatWhen, moneyLines, statusLabel, waitingNote, waivedNote, type Appointment } from '@/lib/appointments';
 import { useSession } from '@/lib/session';
 import { useNow } from '@/lib/useNow';
 
@@ -73,6 +73,7 @@ export function AppointmentList() {
             <h2><Link href={`/account/appointments/${a.id}`}>{formatWhen(a.starts_at, a.timezone)}</Link></h2>
             <p><strong>{statusLabel(a)}</strong></p>
             {waitingNote(a, now) ? <p>{waitingNote(a, now)}</p> : null}
+            {waivedNote(a) ? <p>{waivedNote(a)}</p> : null}
             {moneyLines(a).map(([label, value]) => <p key={label}>{label}: {value}</p>)}
             {a.has_open_reschedule_proposal ? <p className="notice notice--warning" role="note">The clinic or doctor proposed a new time. This appointment has not moved. Open it to answer.</p> : null}
             <p>{a.doctor.display_name} · {a.service.name}</p>

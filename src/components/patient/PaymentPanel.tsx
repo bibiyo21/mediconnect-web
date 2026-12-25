@@ -7,8 +7,8 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice, SelectField } from '@/components/ui';
-import { ApiError, get, post, userMessage } from '@/lib/api';
-import { formatFee, formatWhen, inDoubt, paysAtClinic, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
+import { ApiError, get, isNotFound, post, userMessage } from '@/lib/api';
+import { endedText, formatFee, formatWhen, inDoubt, paysAtClinic, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 import { useNow } from '@/lib/useNow';
 
@@ -22,6 +22,7 @@ const POLL_LIMIT = 50;
 
 const UNKNOWN = 'We do not know whether the payment was started. Press "Try again"; it will not charge you twice.';
 export const UNDER_REVIEW = 'We received a payment that does not match the amount. Our finance team is checking it. Do not pay again.';
+const TOO_LATE = 'It is too late for the clinic to answer before this visit, so it can no longer be paid for. Book another time.';
 const CANCEL_UNKNOWN = 'We do not know whether the payment was cancelled. Check its status before paying again.';
 const GIVEN_UP = 'If money for the payment you cancelled still arrives, it is returned in full.';
 const CANCEL_PENDING = 'You asked to cancel this payment, so money paid for it may be returned. To go on with it, press "Continue with this payment" first.';
@@ -80,7 +81,14 @@ export function outcomeText(p: Payment, status: AppointmentDetail['status']): st
   return received;
 }
 
-export function PaymentPanel({ appointment: a, onChanged }: { appointment: AppointmentDetail; onChanged: () => Promise<void> }) {
+type Props = {
+  appointment: AppointmentDetail;
+  onChanged: () => Promise<void>;
+  /** Each payment the server answers with, for what the page says about the money. */
+  onRead?: (payment: Payment) => void;
+};
+
+export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
   const { refresh } = useSession();
   const [payment, setPayment] = useState<Payment | 'loading' | 'none' | 'hidden' | 'error'>('loading');
   const [method, setMethod] = useState<Method | ''>('');
@@ -109,6 +117,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
       if (mine !== turn.current) return;
       setCheckFailed(false);
       setPayment(data);
+      onRead?.(data);
       // A fresh server state ends the earlier request: a kept key would replay its old answer (and old link).
       key.settle();
       if (OPEN.includes(data.status)) {
@@ -122,7 +131,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
     } catch (error) {
       if (mine !== turn.current) return;
       if (error instanceof ApiError && error.status === 401) void refresh();
-      if (error instanceof ApiError && error.status === 404) setPayment('none');
+      if (isNotFound(error)) setPayment('none');
       else if (error instanceof ApiError && error.status === 403) setPayment('hidden');
       else {
         setCheckFailed(true);
@@ -130,7 +139,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
         setPayment((p) => (typeof p === 'object' || p === 'none' ? p : 'error'));
       }
     }
-  }, [id, status, onChanged, refresh, key]);
+  }, [id, status, onChanged, onRead, refresh, key]);
 
   useEffect(() => {
     // State is set after the request resolves.
@@ -183,7 +192,8 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
       } else if (error instanceof ApiError && error.code === 'INVALID_STATE_TRANSITION') {
         setUnknown(false);
         setMessage(
-          error.reasonCode === 'payment_in_progress' ? 'A payment with another method is already in progress. Finish it, or wait for it to expire.'
+          error.reasonCode === 'approval_time_passed' ? TOO_LATE
+            : error.reasonCode === 'payment_in_progress' ? 'A payment with another method is already in progress. Finish it, or wait for it to expire.'
             : error.reasonCode === 'hold_expired' ? 'The reserved time has ended, so it can no longer be paid for. Book again.'
               : 'This appointment is no longer waiting for payment.',
         );
@@ -253,16 +263,18 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   }
 
   const current = typeof payment === 'object' ? payment : null;
+  const tooLate = message === TOO_LATE;
   const unsure = open && !!current?.cancel_requested;
   const link = current && !unsure && unpaid && canPay ? safeLink(current.next_action) : null;
   // The server gave a link we will not follow: asking again returns the same one.
   const refused = !unsure && canPay && !link && unpaid && !!current?.next_action?.url && current.next_action.type !== 'NONE';
   const reviewing = !!current?.under_review;
   // Whether a new payment can follow this one is the server's answer (can_start_payment), never worked out from its status.
-  const canStart = !reviewing && canPay && unpaid && !holdEnded(a.hold_expires_at, now) && (payment === 'none' || current?.can_start_payment === true);
+  const canStart = !tooLate && !reviewing && canPay && unpaid && !holdEnded(a.hold_expires_at, now) && (payment === 'none' || current?.can_start_payment === true);
   // No payment is open and the server does not offer one: say so plainly, with no payment control.
-  const unavailable = !reviewing && unpaid && !canPay && !open && (payment === 'none' || current !== null) && !holdEnded(a.hold_expires_at, now);
-  const bookAgain = (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at, now))) && (current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status) || goingBack(current));
+  const unavailable = !tooLate && !reviewing && unpaid && !canPay && !open && (payment === 'none' || current !== null) && !holdEnded(a.hold_expires_at, now);
+  // A request the clinic never answered, or that was paid too late, says so itself: no reserved time ran out.
+  const bookAgain = !endedText(a) && (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at, now))) && (current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status) || goingBack(current));
 
   return (
     <section className="booking" aria-labelledby="payment-heading">
@@ -325,7 +337,8 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
           </div>
         </form>
       ) : null}
-      {bookAgain ? <p>The reserved time has ended. <Link href={`/book/${a.doctor.id}`}>Book a new time</Link></p> : null}
+      {tooLate ? <p><Link href={`/book/${a.doctor.id}`}>Book another time</Link></p> : null}
+      {bookAgain && !tooLate ? <p>The reserved time has ended. <Link href={`/book/${a.doctor.id}`}>Book a new time</Link></p> : null}
     </section>
   );
 }

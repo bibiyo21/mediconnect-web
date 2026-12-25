@@ -39,6 +39,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Only the API's own 404 with code NOT_FOUND means "there is none". A proxy's or another 404 says nothing. */
+export const isNotFound = (error: unknown) => error instanceof ApiError && error.status === 404 && error.fromApi && error.code === 'NOT_FOUND';
+
 /**
  * The sign-in number: it goes up on every sign-in, sign-out and account change (lib/session.tsx calls
  * `startSignIn`). Nothing sent or answered under an earlier number reaches the app: a write compares it after

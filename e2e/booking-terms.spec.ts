@@ -21,7 +21,7 @@ const terms = (over: Partial<Schema<'HoldTermsResource'>> = {}): Schema<'HoldTer
   cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: startsAt }, ...over,
 });
 
-async function mockApi(page: Page, options: { changed?: boolean; visit?: Partial<Data<'/appointments/{id}'>>; holdGate?: Promise<void> } = {}) {
+async function mockApi(page: Page, options: { changed?: boolean; visit?: Partial<Data<'/appointments/{id}'>>; holdGate?: Promise<void>; terms?: Partial<Schema<'HoldTermsResource'>>; payment?: Data<'/appointments/{id}/payment'> } = {}) {
   const state = { bodies: [] as unknown[], holds: [] as unknown[], reads: 0 };
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
@@ -47,13 +47,15 @@ async function mockApi(page: Page, options: { changed?: boolean; visit?: Partial
         await options.holdGate;
         return ok<Data<'/availability/holds', 'post'>>({ reservation_id: 'r1', slot_id: SLOT, starts_at: startsAt, ends_at: slot.ends_at, expires_at: new Date(Date.now() + 600_000).toISOString() }, 201);
       case 'GET /availability/holds/r1/terms':
-        return ok<Schema<'HoldTermsResource'>>(options.changed && state.reads++ > 0 ? terms({ terms_hash: 'hash-2', consultation_fee: php(120000), total_due: php(120000) }) : terms());
+        return ok<Schema<'HoldTermsResource'>>(options.changed && state.reads++ > 0 ? terms({ terms_hash: 'hash-2', consultation_fee: php(120000), total_due: php(120000) }) : terms(options.terms));
       case 'POST /appointments':
         state.bodies.push(request.postDataJSON());
         if (options.changed && state.bodies.length === 1) return fail(409, 'INVALID_STATE_TRANSITION', 'terms_changed');
         return ok<Data<'/appointments', 'post'>>(anAppointment({ status: 'PENDING_PAYMENT', hold_expires_at: new Date(Date.now() + 600_000).toISOString(), due_at_clinic: php(90000), paid_online: php(0), due_online: php(10000) }), 201);
       case `GET /appointments/${VISIT}`:
         return ok<Data<'/appointments/{id}'>>(anAppointment(options.visit));
+      case 'GET /appointments/a1/payment': // the id inside the visit's own answer
+        return options.payment ? ok<Data<'/appointments/{id}/payment'>>(options.payment) : fail(404, 'NOT_FOUND');
       default:
         return fail(404, 'NOT_FOUND');
     }
@@ -135,4 +137,48 @@ test('the person and time stay locked while a slow hold is asked for, and the ch
   await expect(page.getByRole('heading', { name: 'Check and book' })).toBeFocused();
   await expect(page.locator('dt:text-is("Patient") + dd')).toHaveText('Myself');
   expect(api.holds).toEqual([{ slot_id: SLOT }]);
+});
+
+const paid = { paid_online: php(10000), due_online: php(0), due_at_clinic: php(90000) };
+const payment = (over: Partial<Data<'/appointments/{id}/payment'>> = {}): Data<'/appointments/{id}/payment'> => ({
+  id: 'pay1', payable_type: 'APPOINTMENT', payable_id: VISIT, method: 'GCASH', amount: php(10000), status: 'PAID', appointment_status: 'PENDING_CONFIRMATION', under_review: false,
+  can_start_payment: false, cancel_requested: false, expires_at: startsAt, paid_at: startsAt, next_action: null, refund: null, ...over,
+});
+
+test('a clinic that approves by hand, paid online: what is said before booking', async ({ page }) => {
+  const byHand = { approval_mode: 'MANUAL' as const };
+  await mockApi(page, { terms: { approval_mode: 'MANUAL', payment_options: [
+    { choice: 'RESERVATION_FEE', online_due: php(10000), at_clinic_due: php(90000), ...byHand },
+    { choice: 'FULL_ONLINE', online_due: php(100000), at_clinic_due: php(0), ...byHand },
+  ] } });
+  await toReview(page);
+  await expect(page.getByText('First you pay online. Then the clinic must approve your request', { exact: false })).toBeVisible();
+  await expect(page.getByText('If you cancel before the clinic answers, all the money you paid is returned.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reserve this time' })).toBeEnabled();
+  await checkPage(page);
+});
+
+test('a paid request that waits, and cancelling it by keyboard', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await mockApi(page, { payment: payment(), visit: { status: 'PENDING_CONFIRMATION', confirm_by: startsAt, allowed_actions: ['cancel'], ...paid, cancellation_preview: { refund_eligibility: 'FULL', refund_request_amount: php(10000), free_cancel_until: startsAt } } });
+  await page.goto(`/account/appointments/${VISIT}`);
+  await expect(page.getByText('We received your payment. Your visit is not confirmed yet.', { exact: false })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Cancel appointment' }).press('Enter');
+  await expect(page.getByText('Cancelling returns all the money you paid: ₱100.00.')).toBeVisible();
+  await expect(page.getByLabel('Reason')).toBeFocused();
+  await checkPage(page);
+});
+
+test('a paid request that ended, and a waived fee', async ({ page }) => {
+  await mockApi(page, { payment: payment({ appointment_status: 'EXPIRED', refund: { status: 'APPROVED', amount: php(10000), reason_code: 'BOOKING_NOT_APPROVED' } }), visit: { status: 'EXPIRED', expiry_reason: 'PAYMENT_TOO_LATE_FOR_CLINIC', ...paid, due_at_clinic: php(0) } });
+  await page.goto(`/account/appointments/${VISIT}`);
+  await expect(page.getByText('Your payment came too late for the clinic to answer before the visit, so this request ended. You do not have a visit. The money you paid is being returned.', { exact: false })).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('dt:text-is("Status") + dd')).toHaveText('Paid too late');
+  await expect(page.getByText('A refund of ₱100.00 is recorded but not completed yet.', { exact: false })).toBeVisible();
+  await expect(page.getByText('The reserved time has ended.', { exact: false })).toHaveCount(0);
+  await checkPage(page);
+  await mockApi(page, { visit: { status: 'CONFIRMED', reservation_fee_waived_by_clinic: true, due_at_clinic: php(100000) } });
+  await page.reload();
+  await expect(page.getByText('The clinic waived the reservation fee. You pay at the clinic.')).toBeVisible({ timeout: 15_000 });
+  await checkPage(page);
 });

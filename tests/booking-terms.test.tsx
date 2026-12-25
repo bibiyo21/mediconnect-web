@@ -650,6 +650,193 @@ describe('one wording with the phone app', () => {
   });
 });
 
+// Booking fees increment 18, second part (booking-fees-wording-2.md).
+const manual = <T extends object>(option: T) => ({ ...option, approval_mode: 'MANUAL' as const });
+const BY_HAND = 'First you pay online. Then the clinic must approve your request before your visit is confirmed. If the clinic declines or does not answer in time, all the money you paid is returned. If you do not pay in time, the time is released and you do not have a visit. Online payment is still being set up and may not work yet.';
+const CANCEL_BY_HAND = 'If you cancel before the clinic answers, all the money you paid is returned. After the clinic approves: you can cancel for free until ';
+const THEN_APPROVES = 'After you pay, the clinic must still approve your request.';
+const WAIVED = 'The clinic waived the reservation fee. You pay at the clinic.';
+type Pay = Data<'/appointments/{id}/payment'>;
+const paidPayment = (over: Partial<Pay> = {}): Pay => ({ id: 'pay1', payable_type: 'APPOINTMENT', payable_id: 'a1', method: 'GCASH', amount: php(20000), status: 'PAID', appointment_status: 'CANCELLED', under_review: false, can_start_payment: false, cancel_requested: false, expires_at: holdEnds, paid_at: holdEnds, next_action: null, refund: null, ...over });
+const refund = (status: NonNullable<Pay['refund']>['status']) => ({ status, amount: php(20000), reason_code: 'BOOKING_NOT_APPROVED' });
+const paidOnline = { paid_online: php(20000), due_online: php(0), due_at_clinic: php(80000) };
+const list = async (...visits: Partial<Detail>[]) => {
+  routes['GET /appointments'] = [ok<Data<'/appointments'>>(visits.map((v, i) => anAppointment({ id: `a${i + 1}`, ...v })))];
+  render(<SessionProvider><AppointmentList /></SessionProvider>);
+  await screen.findAllByRole('listitem');
+};
+
+describe('a clinic that approves by hand, paid online', () => {
+  it('says before booking that the payment comes first and what each cancel returns', async () => {
+    routes[TERMS] = [ok<Terms>(terms({ approval_mode: 'MANUAL', payment_options: [manual(feeOnline), manual(allOnline)] }))];
+    await review();
+    await screen.findByText(BY_HAND);
+    expect(page()).toContain(CANCEL_BY_HAND);
+    expect(page()).not.toContain('confirmed only after you pay');
+    await pick(/Pay the reservation fee:/);
+    expect(screen.getByText(BY_HAND)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reserve this time' })).toBeTruthy();
+  });
+
+  it('follows the choice where paying at the clinic is also offered', async () => {
+    routes[TERMS] = [ok<Terms>(terms({ approval_mode: 'MANUAL', payment_options: [manual(atClinic), manual(allOnline)] }))];
+    await review();
+    await screen.findByRole('radio', { name: /Pay at the clinic/ });
+    expect(screen.getByRole('button', { name: 'Send booking request' })).toBeTruthy();
+    await pick(/Pay everything online/);
+    expect(screen.getByRole('button', { name: 'Reserve this time' })).toBeTruthy();
+    expect(screen.getByText(BY_HAND)).toBeTruthy();
+    await pick(/Pay at the clinic/);
+    expect(screen.getByRole('button', { name: 'Send booking request' })).toBeTruthy();
+    expect(page()).not.toContain('First you pay online');
+    expect(page()).not.toContain('before the clinic answers');
+  });
+
+  it.each<[string, Terms['approval_mode'], boolean]>([['approves by hand', 'MANUAL', true], ['confirms by itself', 'AUTO', false]])('tells the unpaid booking what follows the payment where the clinic %s', async (_, approval_mode, says) => {
+    routes[TERMS] = [ok<Terms>(terms({ approval_mode, payment_options: [says ? manual(allOnline) : allOnline] }))];
+    routes['POST /appointments'] = [booked({ status: 'PENDING_PAYMENT', hold_expires_at: holdEnds, due_at_clinic: php(0), paid_online: php(0), due_online: php(100000) })];
+    await review();
+    await press('Reserve this time');
+    await screen.findByRole('heading', { name: 'Waiting for payment (not confirmed)' });
+    expect(page()).toContain('this is not confirmed until your payment is');
+    expect(page().includes(THEN_APPROVES)).toBe(says);
+    expect(page()).toContain('Still to pay online₱1,000.00');
+    expect(page()).not.toContain('To pay at the clinic');
+  });
+
+  it.each<[string, string]>([
+    ['2027-01-04T01:00:00Z', 'We received your payment. Your visit is not confirmed yet. The clinic has until Mon, Jan 4, 2027, 9:00 AM (Philippine time) to answer. If it does not, the request ends and all the money you paid is returned.'],
+    ['2026-01-04T01:00:00Z', 'The clinic had until Sun, Jan 4, 2026, 9:00 AM (Philippine time) to answer. This request is ending. You do not have a visit. All the money you paid is returned.'],
+  ])('says what waits after payment, on the visit and in the list (deadline %s)', async (confirm_by, text) => {
+    routes['GET /appointments/a1/payment'] = [ok<Pay>(paidPayment({ appointment_status: 'PENDING_CONFIRMATION' }))];
+    await view({ status: 'PENDING_CONFIRMATION', confirm_by, ...paidOnline });
+    expect(screen.getByText(text)).toBeTruthy();
+    cleanup();
+    await list({ status: 'PENDING_CONFIRMATION', confirm_by, ...paidOnline });
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  it('says that cancelling a waiting request returns all the money, with no staff approval', async () => {
+    routes['GET /appointments/a1/payment'] = [ok<Pay>(paidPayment({ appointment_status: 'PENDING_CONFIRMATION' }))];
+    await view({ status: 'PENDING_CONFIRMATION', confirm_by: '2027-01-04T01:00:00Z', allowed_actions: ['cancel'], ...paidOnline, cancellation_preview: { refund_eligibility: 'FULL', refund_request_amount: php(20000), free_cancel_until: '2027-01-04T01:00:00Z' } });
+    await press('Cancel appointment');
+    await screen.findByText('Cancelling returns all the money you paid: ₱200.00.');
+    expect(page()).not.toMatch(/[Ss]taff/);
+  });
+
+  const DECLINED = 'The clinic declined this request. You do not have a visit.';
+  const UNANSWERED = 'The clinic did not answer in time, so this request ended. You do not have a visit.';
+  const TOO_LATE = 'Your payment came too late for the clinic to answer before the visit, so this request ended. You do not have a visit.';
+  const ENDS: [string, Partial<Detail>, string, string][] = [
+    ['declined', { status: 'CANCELLED', cancellation_reason: 'BOOKING_DECLINED' }, DECLINED, 'Declined by the clinic'],
+    ['unanswered', { status: 'EXPIRED', expiry_reason: 'CLINIC_DID_NOT_ANSWER' }, UNANSWERED, 'Not answered in time'],
+    ['paid too late', { status: 'EXPIRED', expiry_reason: 'PAYMENT_TOO_LATE_FOR_CLINIC' }, TOO_LATE, 'Paid too late'],
+  ];
+  const ended = () => screen.getByRole('link', { name: 'Book another time' }).closest('p')!.textContent;
+
+  it.each(ENDS)('says of a paid request that was %s what the payment shows about the money', async (_, over, text, label) => {
+    routes['GET /appointments/a1/payment'] = [ok<Pay>(paidPayment({ refund: refund('APPROVED') }))];
+    await view({ ...over, paid_online: php(20000), due_online: php(0), due_at_clinic: php(0) });
+    await waitFor(() => expect(ended()).toBe(`${text} The money you paid is being returned. Book another time`));
+    expect(screen.getByText(label)).toBeTruthy();
+    // The request ended for a reason of its own, not because a reservation ran out.
+    expect(page()).not.toContain('The reserved time has ended');
+    cleanup();
+    await list(over);
+    expect(screen.getByText(label)).toBeTruthy();
+  });
+
+  it.each<[string, Pay['refund'], string]>([
+    ['succeeded', refund('SUCCEEDED'), ' The money you paid was returned.'],
+    ['is processing', refund('PROCESSING'), ' The money you paid is being returned.'],
+    ['failed', refund('FAILED'), ''],
+    ['was refused', refund('REJECTED'), ''],
+    ['waits for staff', refund('REQUESTED'), ''],
+    ['is not there', null, ''],
+  ])('promises only what the refund shows when it %s', async (_, r, money) => {
+    routes['GET /appointments/a1/payment'] = [ok<Pay>(paidPayment({ refund: r }))];
+    await view({ status: 'CANCELLED', cancellation_reason: 'BOOKING_DECLINED', paid_online: php(20000), due_online: php(0), due_at_clinic: php(0) });
+    await screen.findByRole('heading', { name: 'Payment' });
+    await waitFor(() => expect(screen.queryByText('Checking payment…')).toBeNull());
+    expect(ended()).toBe(`${DECLINED}${money} Book another time`);
+  });
+
+  it.each<[string, Partial<Data<'/payments/latest'>>, Partial<Detail> | null, string, string]>([
+    ['waiting', { appointment_status: 'PENDING_CONFIRMATION' }, { status: 'PENDING_CONFIRMATION', confirm_by: '2027-01-04T01:00:00Z', ...paidOnline }, 'We received your payment. Your visit is not confirmed yet.', 'Waiting for the clinic (not confirmed)'],
+    ['paid too late', { appointment_status: 'EXPIRED', expiry_reason: 'PAYMENT_TOO_LATE_FOR_CLINIC', refund: refund('APPROVED') }, { status: 'EXPIRED', expiry_reason: 'PAYMENT_TOO_LATE_FOR_CLINIC' }, `${TOO_LATE} The money you paid is being returned.`, 'Paid too late'],
+    ['unanswered, visit unread', { appointment_status: 'EXPIRED', expiry_reason: 'CLINIC_DID_NOT_ANSWER', refund: refund('SUCCEEDED') }, null, `${UNANSWERED} The money you paid was returned.`, 'Not answered in time'],
+  ])('says it on the payment return page too: %s', async (_, payment, visit, text, label) => {
+    routes['GET /payments/latest'] = [ok<Data<'/payments/latest'>>(paidPayment(payment))];
+    routes['GET /appointments/a1'] = visit ? [ok<Detail>(anAppointment(visit))] : ['network'];
+    render(<SessionProvider><PaymentReturn /></SessionProvider>);
+    await screen.findByText(`Visit: ${label}`);
+    expect(page()).toContain(text);
+  });
+});
+
+describe('a fee the clinic waived', () => {
+  const waived = { reservation_fee_waived_by_clinic: true, due_at_clinic: php(100000) };
+
+  it.each(['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'COMPLETED'] as const)('says so on a %s visit and in the list', async (status) => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status, ...waived });
+    expect(screen.getByText(WAIVED)).toBeTruthy();
+    cleanup();
+    await list({ status, ...waived });
+    expect(screen.getByText(WAIVED)).toBeTruthy();
+  });
+
+  it.each(['CANCELLED', 'NO_SHOW', 'EXPIRED'] as const)('does not speak of paying on a %s visit', async (status) => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status, ...waived, due_at_clinic: php(0) });
+    expect(page()).not.toContain('waived');
+  });
+});
+
+describe('refusals and the payment read', () => {
+  it('asks for a reload where the server says the page is out of date, and sends nothing by itself', async () => {
+    routes['POST /appointments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'Update.', 'update_required')];
+    await review();
+    await pick(/Pay everything online/);
+    await press('Reserve this time');
+    expect((await screen.findByRole('alert')).textContent).toBe('This page is out of date, so nothing was booked. Reload the page, then try again.');
+    expect(sent('POST /appointments')).toHaveLength(1);
+  });
+
+  const unpaid: Partial<Detail> = { status: 'PENDING_PAYMENT', hold_expires_at: holdEnds, paid_online: php(0), due_online: php(20000), due_at_clinic: php(80000) };
+
+  it('says that it is too late to pay, and offers no payment any more', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    routes['POST /payments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'Too close.', 'approval_time_passed')];
+    routes['GET /appointments/a1'] = [ok<Detail>(anAppointment({ ...unpaid, allowed_actions: ['pay'] })), ok<Detail>(anAppointment(unpaid))];
+    render(<SessionProvider><AppointmentView id="a1" /></SessionProvider>);
+    fireEvent.change(await screen.findByLabelText('Payment method'), { target: { value: 'GCASH' } });
+    await press('Continue to payment');
+    await screen.findByText('It is too late for the clinic to answer before this visit, so it can no longer be paid for. Book another time.');
+    await waitFor(() => expect(screen.queryByLabelText('Payment method')).toBeNull());
+    expect(page()).not.toContain('Try again later');
+    expect(screen.getByRole('link', { name: 'Book another time' })).toBeTruthy();
+  });
+
+  it.each<[string, Reply]>([
+    ['a proxy', [404, { message: 'proxy' }]],
+    ['success false and no code', [404, { success: false, message: 'proxy' }]],
+    ['another code', refuse(404, 'ROUTE_NOT_FOUND', 'No route.')],
+  ])('could not check, never "no payment", after a 404 from %s', async (_, reply) => {
+    routes['GET /appointments/a1/payment'] = [reply];
+    await view({ ...unpaid, allowed_actions: ['pay'] });
+    await screen.findByText('We could not check the payment. Do not pay again until you can see it here.');
+    expect(screen.queryByLabelText('Payment method')).toBeNull();
+  });
+
+  it('shows the amounts of a visit paid in full online', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status: 'CONFIRMED', paid_online: php(100000), due_online: php(0), due_at_clinic: php(0) });
+    expect(page()).toContain('Paid online₱1,000.00');
+    expect(page()).not.toMatch(/To pay at the clinic|Still to pay online|You did not pay/);
+  });
+});
+
 // N-5 (check-fees26): a deadline passes on an open page, and the server's clock decides when.
 describe('deadline texts on an open page', () => {
   // Last in this file: a Date header sets the server's clock for every later test.

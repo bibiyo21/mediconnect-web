@@ -28,7 +28,9 @@ export const needsApproval = (terms: Terms, option: PaymentOption | undefined) =
 
 export function bookLabel(terms: Terms, option: PaymentOption | undefined): string {
   if (needsApproval(terms, option)) return 'Send booking request';
-  return option && option.choice !== 'CLINIC' ? 'Reserve this time' : 'Book this time';
+  // Before a choice: it reserves only when no offered way is at the clinic.
+  const offered = option ? [option] : terms.payment_options;
+  return offered.length > 0 && offered.every((o) => o.choice !== 'CLINIC') ? 'Reserve this time' : 'Book this time';
 }
 
 export function optionLabel(option: PaymentOption): string {

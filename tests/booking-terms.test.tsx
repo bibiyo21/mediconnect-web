@@ -152,7 +152,7 @@ describe('before booking', () => {
     routes['POST /appointments'] = [booked({ status: 'PENDING_PAYMENT', hold_expires_at: holdEnds, due_at_clinic: php(80000), paid_online: php(0), due_online: php(20000) })];
     await review();
     await screen.findByRole('radio', { name: /Pay everything online/ });
-    await press('Book this time');
+    await press('Reserve this time');
     expect((await screen.findByRole('alert')).textContent).toContain('Choose how to pay.');
     expect(document.activeElement).toBe(screen.getByRole('radio', { name: /Pay the reservation fee online/ }));
     expect(sent('POST /appointments')).toHaveLength(0);
@@ -520,4 +520,15 @@ it.each<[number, number, string]>([
   await press('Reserve this time');
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toContain(line);
+});
+
+// B-2 (qa-fees26): where every way to pay is online, the button reserves before a way is chosen.
+it.each<[string, Terms['payment_options'], string]>([
+  ['every way is online', [feeOnline, allOnline], 'Reserve this time'],
+  ['one way is at the clinic', [atClinic, allOnline], 'Book this time'],
+])('names the button before a way is chosen where %s', async (_, payment_options, name) => {
+  routes[TERMS] = [ok<Terms>(terms({ payment_options }))];
+  await review();
+  await screen.findByRole('radio', { name: /Pay everything online/ });
+  expect(screen.getByRole('button', { name })).toBeTruthy();
 });

@@ -84,7 +84,7 @@ test('terms, a required choice made by keyboard, and what is still to pay', asyn
   const api = await mockApi(page);
   await toReview(page);
   await expect(page.getByText('Reservation fee reduced for your follow-up visit: ₱100.00 off')).toBeVisible();
-  await page.getByRole('button', { name: 'Book this time' }).press('Enter');
+  await page.getByRole('button', { name: 'Reserve this time' }).press('Enter');
   await expect(page.getByText('Choose how to pay.')).toBeVisible();
   await expect(page.getByRole('radio', { name: /Pay the reservation fee online/ })).toBeFocused();
   await checkPage(page);

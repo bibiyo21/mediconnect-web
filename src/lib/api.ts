@@ -75,9 +75,7 @@ export interface SessionCheck {
   /** The last confirmed account, sent as X-Account-Id: a safety check, never a sign-in. Null: leave it out. */
   account: () => string | null;
   /** Nothing when the request may go now; a write waits for a running session check, any request for the cover. */
-  confirm: (write: boolean, signal?: AbortSignal, signingOut?: boolean) => Promise<void> | undefined;
-  /** The server now wants two-step sign-in of this session (401 MFA_REQUIRED). */
-  twoStep: () => void;
+  confirm: (write: boolean, signal?: AbortSignal) => Promise<void> | undefined;
   /** The server says another account is signed in (409 ACCOUNT_CHANGED). */
   changed: (refusedWrite?: boolean) => void;
 }
@@ -86,9 +84,6 @@ let session: SessionCheck | null = null;
 export const setSessionCheck = (check: SessionCheck | null) => {
   session = check;
 };
-
-/** The API's own refusal of a session that owes two-step sign-in (every route but setup and sign-out). */
-export const owesTwoStep = (error: unknown): boolean => error instanceof ApiError && error.status === 401 && error.code === 'MFA_REQUIRED' && error.fromApi;
 
 /** The check failed, so nothing was sent. Not an unknown outcome: the request never left. */
 export const notConfirmed = () => new ApiError(0, 'We could not confirm who is signed in, so nothing was sent. Check your connection and try again.', {}, 'SESSION_UNCONFIRMED');
@@ -113,8 +108,8 @@ async function request<T>(url: string, init: RequestInit, { onSend, anySession }
   open.add(controller);
   let response: Response;
   let body: Envelope<T> | null;
-  const path = new URL(url).pathname;
   try {
+    const path = new URL(url).pathname;
     // Not on the check itself (it must be able to learn who is signed in) or the CSRF cookie.
     // Nor on the deletion lookup: it is asked after the server has already signed the person out.
     const exempt = path.endsWith('/auth/me') || path.endsWith('/sanctum/csrf-cookie') || path.endsWith('/auth/account/deletion-status');
@@ -122,8 +117,7 @@ async function request<T>(url: string, init: RequestInit, { onSend, anySession }
     // Only a sign-out may go without naming the account, whatever a caller passes (review-6w11 n-6).
     if (!exempt && !(anySession && path.endsWith('/auth/logout')) && session) {
       // Signing out is never held back: the header already stops it from ending somebody else's session.
-      const signingOut = path.endsWith('/auth/logout');
-      const wait = session.confirm((init.method ?? 'GET') !== 'GET' && !signingOut, controller.signal, signingOut);
+      const wait = session.confirm((init.method ?? 'GET') !== 'GET' && !path.endsWith('/auth/logout'), controller.signal);
       if (wait) await wait;
       stillSignIn(number);
       const account = session.account();
@@ -148,12 +142,7 @@ async function request<T>(url: string, init: RequestInit, { onSend, anySession }
     session?.changed((init.method ?? 'GET') !== 'GET');
     throw new SignInChanged();
   }
-  if (!response.ok) {
-    const error = new ApiError(response.status, body?.message ?? 'The request failed.', body?.errors, body?.code, body?.reason_code, (body as { success?: boolean } | null)?.success === false);
-    // The session check reads its own answer.
-    if (owesTwoStep(error) && !path.endsWith('/auth/me')) session?.twoStep();
-    throw error;
-  }
+  if (!response.ok) throw new ApiError(response.status, body?.message ?? 'The request failed.', body?.errors, body?.code, body?.reason_code, (body as { success?: boolean } | null)?.success === false);
   return body ?? {};
 }
 

@@ -2,19 +2,19 @@
 
 /**
  * Who is signed in. The source of truth is the server session: GET /auth/me answers 200
- * (signed in) or 401: signed out, or (code MFA_REQUIRED) a session that now owes two-step sign-in. The
- * latter shows one explanation in place of every page under this provider, and nothing more is asked.
+ * (signed in) or 401 (signed out, or, with code MFA_REQUIRED, an account that still owes MFA setup).
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { TwoStepRequired } from '@/components/patient/TwoStepRequired';
 import { Button, Notice, PageState } from '@/components/ui';
-import { ApiError, fetchAccount, notConfirmed, owesTwoStep, post, setSessionCheck, SignInChanged, signInNumber, startSignIn, writesUnsent, type Account } from './api';
+import { ApiError, fetchAccount, notConfirmed, post, setSessionCheck, SignInChanged, signInNumber, startSignIn, writesUnsent, type Account } from './api';
 import { DELETION_ELSEWHERE, DELETION_NOT_CONFIRMED, deletion, deletionScheduled, forgetDeletion, type DeletionNews } from './deletion';
 
-/** `refused`: the server has a session here but will not let the account use it (403, a suspension). `twoStep`: not without two-step sign-in. */
-export type SessionStatus = 'loading' | 'signedOut' | 'signedIn' | 'unavailable' | 'refused' | 'twoStep';
+/** `refused`: the server has a session here but will not let the account use it (403, a suspension). */
+export type SessionStatus = 'loading' | 'signedOut' | 'signedIn' | 'unavailable' | 'refused';
 
 export const SESSION_ENDED = 'Your session ended. Please sign in again.';
+/** Why an account that was signed in is at the sign-in page: the API answered MFA_REQUIRED. */
+export const TWO_STEP_NEEDED = 'This account now needs two-step sign-in. If it is not set up yet, set it up in the clinic console; ask your administrator. Then sign in again.';
 export const SIGNED_OUT = 'You have signed out.';
 export const SIGNED_OUT_BROWSER = 'You are signed out of this browser.';
 /** Time limit for a session check, a sign-out and other requests a person waits on. */
@@ -26,8 +26,6 @@ interface SessionValue {
   /** One-time message for the sign-in page (signed out, or session ended). When refused: the server's reason. */
   notice: string | null;
   refresh: () => Promise<SessionStatus>;
-  /** What has just succeeded, said again if the two-step explanation replaces the page that said it. */
-  keepForTwoStep: (done: string) => void;
   clearNotice: () => void;
   /** Drops a check in flight. Call before signing in: its late answer could replace the new session. */
   cancelCheck: () => void;
@@ -110,23 +108,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   /** The server's reason while the account is refused: nothing is written then, except a sign-out. */
   const refusedAccount = useRef<string | null>(null);
 
-  /** The server asks this session for two-step sign-in: no request leaves but the check and a sign-out. */
-  const owes = useRef(false);
-  const [done, setDone] = useState<string | null>(null);
-  const settled = useCallback(() => {
-    owes.current = false;
-    setDone(null);
-  }, []);
-
   const announce = useCallback(() => {
-    settled();
     channel.current?.postMessage('changed');
     stopLeaving();
     if (who.current) startSignIn();
     who.current = undefined;
     refusedAccount.current = null;
     signedInAgain();
-  }, [settled, stopLeaving, signedInAgain]);
+  }, [stopLeaving, signedInAgain]);
 
   // The cover: the page stays mounted, hidden and unusable, until the check says whose it is.
   const [cover, setCover] = useState<'checking' | 'failed' | null>(null);
@@ -185,6 +174,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const check = (async (): Promise<SessionStatus> => {
       let next: { status: SessionStatus; account: Account | null };
       let reason = '';
+      let owesTwoStep = false;
       try {
         const account = await fetchAccount(controller.signal);
         // An answer without an account says nothing.
@@ -195,7 +185,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         // A 403 from a firewall or a proxy is no answer about the account (review-6w11 n-1).
         const barred = answered === 403 && (error as ApiError).fromApi;
         if (barred) reason = (error as ApiError).message;
-        next = { status: owesTwoStep(error) ? 'twoStep' : answered === 401 ? 'signedOut' : barred ? 'refused' : 'unavailable', account: null };
+        owesTwoStep = answered === 401 && (error as ApiError).code === 'MFA_REQUIRED' && (error as ApiError).fromApi;
+        next = { status: answered === 401 ? 'signedOut' : barred ? 'refused' : 'unavailable', account: null };
       } finally {
         clearTimeout(limit);
       }
@@ -205,14 +196,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       failed.current = next.status === 'unavailable';
       if (next.status === 'unavailable') {
         if (lifted.current) setCover('failed');
-      } else if (next.status === 'twoStep') {
-        // Still the same sign-in, so `who` stays: a write refused this way is still answered to its form.
-        owes.current = true;
-        refused.current = false;
-        refusedAccount.current = null;
-        setMoved(false);
       } else {
-        settled();
         const id = next.account?.id ?? null;
         const covered = lifted.current !== null;
         // A refused account keeps nothing on screen that was read while it was allowed.
@@ -227,8 +211,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setState((prev) => {
         // A passing network or server error changes nothing once the answer is known:
         // it neither ends a working session nor takes away a half-filled form.
-        if (next.status === 'unavailable' && (prev.status === 'signedIn' || prev.status === 'signedOut' || prev.status === 'refused' || prev.status === 'twoStep')) return prev;
-        const notice = next.status === 'signedIn' || next.status === 'twoStep' ? null : next.status === 'refused' ? reason : warning ?? (prev.status === 'signedIn' ? SESSION_ENDED : prev.status === 'refused' ? null : prev.notice);
+        if (next.status === 'unavailable' && (prev.status === 'signedIn' || prev.status === 'signedOut' || prev.status === 'refused')) return prev;
+        const notice = next.status === 'signedIn' ? null : next.status === 'refused' ? reason : warning ?? (owesTwoStep ? TWO_STEP_NEEDED : prev.status === 'signedIn' ? SESSION_ENDED : prev.status === 'refused' ? null : prev.notice);
         return { ...next, notice };
       });
       if (next.status !== 'unavailable') uncover();
@@ -238,23 +222,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     newest.current = check;
     running.current = check;
     return check;
-  }, [cancelCheck, became, uncover, deletionWarning, settleDeletion, settled]);
-
-  // A page's own request was refused for want of two-step sign-in.
-  const twoStep = useCallback(() => {
-    if (owes.current) return;
-    cancelCheck();
-    owes.current = true;
-    refused.current = false;
-    refusedAccount.current = null;
-    failed.current = false;
-    setMoved(false);
-    setState({ status: 'twoStep', account: null, notice: null });
-    uncover();
-  }, [cancelCheck, uncover]);
-
-  // For the pages: a refused request must not start another round of checks.
-  const recheck = useCallback((): Promise<SessionStatus> => (owes.current ? Promise.resolve<SessionStatus>('twoStep') : refresh()), [refresh]);
+  }, [cancelCheck, became, uncover, deletionWarning, settleDeletion]);
 
   const signOut = useCallback(async () => {
     try {
@@ -264,12 +232,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (!(error instanceof ApiError && error.status === 401)) throw error;
     }
     cancelCheck();
-    settled();
     became(null);
     setMoved(false);
     setState({ status: 'signedOut', account: null, notice: deletionWarning() ?? SIGNED_OUT });
     uncover();
-  }, [cancelCheck, settled, became, uncover, deletionWarning]);
+  }, [cancelCheck, became, uncover, deletionWarning]);
 
   // The request names nobody, so it first asks whose session this is: it goes only while that is still refused.
   const signOutBrowser = useCallback(async () => {
@@ -278,7 +245,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // Somebody else is here (or is arriving): their page shows, and their session stays.
     if (mine.signal.aborted || found === 'signedIn') return;
     if (found === 'unavailable') throw notConfirmed();
-    if (found === 'refused' || found === 'twoStep') {
+    if (found === 'refused') {
       let late = false;
       const limit = setTimeout(() => {
         late = true;
@@ -296,23 +263,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
     }
     cancelCheck();
-    settled();
     refusedAccount.current = null;
     became(null);
     channel.current?.postMessage('changed');
     setMoved(false);
     setState({ status: 'signedOut', account: null, notice: SIGNED_OUT_BROWSER });
     uncover();
-  }, [startLeaving, refresh, cancelCheck, settled, became, uncover]);
+  }, [startLeaving, refresh, cancelCheck, became, uncover]);
 
   const endSession = useCallback((notice: string) => {
     cancelCheck();
-    settled();
     became(null);
     setMoved(false);
     setState({ status: 'signedOut', account: null, notice });
     uncover();
-  }, [cancelCheck, settled, became, uncover]);
+  }, [cancelCheck, became, uncover]);
 
   const clearNotice = useCallback(() => setState((prev) => (prev.notice ? { ...prev, notice: null } : prev)), []);
 
@@ -325,7 +290,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     checked.current = true;
     // Coming back to the tab re-checks: the session may have expired or been ended elsewhere.
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && !owes.current) void refresh();
+      if (document.visibilityState === 'visible') void refresh();
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
@@ -341,10 +306,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const changed = useCallback((refusedWrite?: boolean) => {
     if (refusedWrite) refused.current = true;
     stopLeaving();
-    setDone(null);
     // `who`, not the rendered status: React may not have caught up with the last check yet (review-6w9 m-2).
-    // The two-step explanation shows nobody's data, so it needs no cover.
-    if (typeof who.current === 'string' && !owes.current) {
+    if (typeof who.current === 'string') {
       if (!lifted.current) {
         focusBack.current = document.activeElement as HTMLElement | null;
         let done!: () => void;
@@ -360,8 +323,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setSessionCheck({
       account: () => (lifted.current ? null : (who.current ?? null)),
-      confirm: (write, signal, signingOut) => {
-        if (owes.current && !signingOut) return Promise.reject(new ApiError(401, 'This account needs two-step sign-in.', {}, 'MFA_REQUIRED', undefined, true));
+      confirm: (write, signal) => {
         // Nothing is written for a refused account; signing out does not come here.
         if (write && refusedAccount.current !== null) return Promise.reject(new ApiError(403, refusedAccount.current));
         const mine = who.current;
@@ -386,10 +348,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         })();
       },
       changed,
-      twoStep,
     });
     return () => setSessionCheck(null);
-  }, [refresh, changed, twoStep]);
+  }, [refresh, changed]);
 
   useEffect(() => {
     // Not while signed out: a check then could replace the session a sign-in is about to use.
@@ -409,7 +370,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, [status, refresh, changed]);
 
-  const value = useMemo(() => ({ ...state, refresh: recheck, keepForTwoStep: setDone, signOut, signOutBrowser, announce, endSession, clearNotice, cancelCheck }), [state, recheck, signOut, signOutBrowser, announce, endSession, clearNotice, cancelCheck]);
+  const value = useMemo(() => ({ ...state, refresh, signOut, signOutBrowser, announce, endSession, clearNotice, cancelCheck }), [state, refresh, signOut, signOutBrowser, announce, endSession, clearNotice, cancelCheck]);
   // The cover takes the keyboard, and keeps it when "Try again" goes away (review-6w9 n-2).
   const coverBox = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -434,7 +395,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         </div>
       ) : null}
       <div key={page} hidden={cover !== null} inert={cover !== null} style={cover ? undefined : { display: 'contents' }}>
-        {status === 'twoStep' ? <TwoStepRequired done={done} onSignOut={signOutBrowser} /> : children}
+        {children}
       </div>
     </Ctx.Provider>
   );

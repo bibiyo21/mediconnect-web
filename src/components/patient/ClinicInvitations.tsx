@@ -30,7 +30,7 @@ const roleOf = (role: string) => ROLES[role] ?? { name: 'Clinic team member', as
 
 const WORK_PLACE = 'This role’s work is done in the clinic console (MediConnect’s web console for clinics), not on this website.';
 // Only managers must use two-step sign-in (rbac-permissions.md §2). A session here is refused from its next
-// request (lib/session.tsx then explains); the phone app at its next renewal.
+// request (the sign-in page then says why); the phone app at its next renewal.
 const TWO_STEP = 'Managers must use two-step sign-in. If this account does not have it yet, once you accept you cannot use your account on this website, and the MediConnect app will soon refuse this account, until you set it up in the clinic console.';
 /** Said again after a manager accepts: the card with the warning above is gone by then. */
 const TWO_STEP_NOW = 'If this account does not have two-step sign-in yet, set it up there now. Until you do, you cannot use your account on this website, and the MediConnect app will soon refuse this account.';
@@ -55,7 +55,7 @@ const subscribe = (changed: () => void) => {
 type State = { items: Invitation[]; more: boolean; loading: boolean; error: string | null; loaded: boolean };
 
 export function ClinicInvitations() {
-  const { refresh, keepForTwoStep } = useSession();
+  const { refresh } = useSession();
   const offline = !useSyncExternalStore(subscribe, () => navigator.onLine, () => true);
   const [state, setState] = useState<State>({ items: [], more: false, loading: true, error: null, loaded: false });
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
@@ -85,7 +85,7 @@ export function ClinicInvitations() {
       pages.current = page;
       setState({ items, more: last > page, loading: false, error: null, loaded: true });
     } catch (error) {
-      // 401: the session check says why (signed out, or two-step sign-in now needed).
+      // 401, a session that now owes two-step sign-in included: the session check leads to the sign-in page.
       if (error instanceof ApiError && error.status === 401) void refresh();
       if (mine !== turn.current) return;
       setState((s) => ({ ...s, loading: false, error: userMessage(error) }));
@@ -117,10 +117,7 @@ export function ClinicInvitations() {
       gone = true;
       const given = (answered as Invitation).member_role;
       const manager = given === 'CLINIC_MANAGER' ? ` ${TWO_STEP_NOW}` : '';
-      const joined = `You accepted. You are now ${roleOf(given).as} at ${clinic}.`;
-      // A new manager's session is refused from now on, and this page is replaced before it can be read.
-      if (accept) keepForTwoStep(joined);
-      setMessage({ tone: 'success', text: accept ? `${joined} ${WORK_PLACE}${manager}` : `You declined the invitation from ${clinic}.` });
+      setMessage({ tone: 'success', text: accept ? `You accepted. You are now ${roleOf(given).as} at ${clinic}. ${WORK_PLACE}${manager}` : `You declined the invitation from ${clinic}.` });
     } catch (error) {
       const found = failure(error, clinic, accept);
       gone = found.gone;

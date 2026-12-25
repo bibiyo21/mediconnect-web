@@ -1,78 +1,95 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
-/** A signed-in session that now needs two-step sign-in (401 MFA_REQUIRED). The browser calls the API itself, so it is mocked here. Synthetic data only. */
+/**
+ * A signed-in session whose account is given a role that needs two-step sign-in (review-book4 A). The API then
+ * answers 401 MFA_REQUIRED to every route but setup and sign-out; signing in again answers `setup_required`.
+ * The browser calls the API itself, so it is mocked here the way the server answers. Synthetic data only.
+ */
 const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
 const account = { id: 'u-a', email: 'juan.testpatient@example.test', mobile_masked: null, email_verified: true, mobile_verified: false, status: 'ACTIVE', locale: 'en', roles: ['PATIENT'], profile: { first_name: 'Juan', middle_name: null, last_name: 'Testpatient' } };
 const invitation = { id: 'inv-1', clinic: { id: 'c-1', name: 'Santos Clinic' }, location: null, member_role: 'CLINIC_MANAGER', status: 'PENDING', invited_at: '2026-12-20T02:00:00Z', expires_at: '2027-01-03T02:00:00Z' };
+const REASON = 'This account now needs two-step sign-in. If it is not set up yet, set it up in the clinic console; ask your administrator. Then sign in again.';
 
 async function mockApi(page: Page) {
-  const state = { owes: false, signedIn: true, sent: [] as string[] };
+  const state = { session: 'full' as 'full' | 'limited' | 'none', sent: [] as string[] };
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
   await page.route(/\/api\/v1\/(auth|notifications|me)\b/, async (route) => {
     const path = new URL(route.request().url()).pathname.replace('/api/v1', '');
     state.sent.push(`${route.request().method()} ${path}`);
     const ok = (data: unknown, meta: object = {}) => route.fulfill({ status: 200, headers, json: { success: true, data, meta, message: null } });
-    const no = (code: string) => route.fulfill({ status: 401, headers, json: { success: false, message: 'Set up multi-factor authentication to continue.', errors: {}, code } });
+    const no = (code: string, message: string) => route.fulfill({ status: 401, headers, json: { success: false, message, errors: {}, code } });
+    if (path === '/auth/login') {
+      state.session = 'limited';
+      return ok({ device_id: 'd1', mfa: { setup_required: true, setup_url: 'https://console.example.test/two-step' } });
+    }
     if (path === '/auth/logout') {
-      state.signedIn = false;
+      state.session = 'none';
       return ok(null);
     }
-    if (!state.signedIn) return no('UNAUTHENTICATED');
-    if (state.owes) return no('MFA_REQUIRED');
+    if (state.session === 'none') return no('UNAUTHENTICATED', 'Unauthenticated.');
+    if (state.session === 'limited') return no('MFA_REQUIRED', 'Set up multi-factor authentication to continue.');
     if (path === '/auth/me') return ok(account);
     if (path === '/notifications/unread-count') return ok({ unread_count: 0 });
     if (path === '/me/clinic-invitations') return ok([invitation], { page: 1, per_page: 25, total: 1, last_page: 1 });
-    state.owes = true;
+    state.session = 'limited';
     return ok({ ...invitation, status: 'ACCEPTED' });
   });
   return state;
 }
 
-async function checkNotice(page: Page) {
-  const heading = page.getByRole('heading', { level: 1, name: 'Two-step sign-in' });
-  await expect(heading).toBeFocused();
-  await expect(page.getByText(/This account needs two-step sign-in, which cannot be set up on this website\./)).toBeVisible();
-  await expect(page.getByText('When it is set up, sign out here and sign in again.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+async function checkPage(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
   expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+}
+
+async function signInAgain(page: Page) {
+  await page.getByLabel('Email or mobile number').fill(account.email);
+  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password').press('Enter');
+  await expect(page.getByText(/This account needs two-step sign-in set up first\./)).toBeVisible();
+  await expect(page.getByRole('link', { name: 'https://console.example.test/two-step' })).toBeVisible();
 }
 
 for (const scheme of ['light', 'dark'] as const) {
   test.describe(`${scheme} mode`, () => {
     test.use({ colorScheme: scheme });
 
-    test('accept a manager invitation, reload, then sign out by keyboard', async ({ page }) => {
+    test('accept a manager invitation: sign-in says why, and signing in says where to set it up', async ({ page }) => {
       const state = await mockApi(page);
       await page.goto('/account/clinic-invitations');
       await page.getByRole('button', { name: /^Accept invitation/ }).click();
-      await expect(page.getByText('You accepted. You are now a clinic manager at Santos Clinic.')).toBeVisible();
-      await checkNotice(page);
-      await expect(page).toHaveURL(/\/account\/clinic-invitations$/);
+      await expect(page).toHaveURL(/\/sign-in\?next=%2Faccount%2Fclinic-invitations$/);
+      await expect(page.getByText(REASON)).toBeVisible();
+      await expect(page.getByText(/Your session ended/)).toHaveCount(0);
+      await checkPage(page);
 
-      await page.reload();
-      await checkNotice(page);
-      await expect(page).toHaveURL(/\/account\/clinic-invitations$/);
-      await expect(page.getByText(/You accepted/)).toHaveCount(0);
-
+      // Nothing keeps asking.
       const before = state.sent.length;
-      await page.evaluate(() => {
-        window.dispatchEvent(new Event('focus'));
-        document.dispatchEvent(new Event('visibilitychange'));
-      });
       await page.waitForTimeout(500);
       expect(state.sent.slice(before)).toEqual([]);
 
-      await page.keyboard.press('Tab');
-      await expect(page.getByRole('button', { name: 'Sign out' })).toBeFocused();
-      await page.keyboard.press('Enter');
-      await expect(page).toHaveURL(/\/sign-in$/);
-      await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible();
-      await expect(page.getByText('You are signed out of this browser.')).toBeVisible();
+      await signInAgain(page);
+      await expect(page.getByText(REASON)).toHaveCount(0);
       expect(state.sent.filter((s) => s === 'POST /auth/logout')).toHaveLength(1);
+      await checkPage(page);
+    });
+
+    test('a reload, or coming back to the tab, says why too', async ({ page }) => {
+      const state = await mockApi(page);
+      await page.goto('/account/clinic-invitations');
+      await expect(page.getByRole('heading', { name: 'Santos Clinic' })).toBeVisible();
+      state.session = 'limited';
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await expect(page).toHaveURL(/\/sign-in\?next=%2Faccount%2Fclinic-invitations$/);
+      await expect(page.getByText(REASON)).toBeVisible();
+
+      await page.goto('/account/clinic-invitations');
+      await expect(page).toHaveURL(/\/sign-in\?next=%2Faccount%2Fclinic-invitations$/);
+      await expect(page.getByText(REASON)).toBeVisible();
+      await checkPage(page);
     });
   });
 }

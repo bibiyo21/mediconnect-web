@@ -115,6 +115,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     who.current = undefined;
     refusedAccount.current = null;
     signedInAgain();
+    // An accepted sign-in also ends the two-step reason, one that stays signed out here (setup still owed) included.
+    setState((prev) => (prev.notice === TWO_STEP_NEEDED ? { ...prev, notice: null } : prev));
   }, [stopLeaving, signedInAgain]);
 
   // The cover: the page stays mounted, hidden and unusable, until the check says whose it is.
@@ -212,7 +214,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         // A passing network or server error changes nothing once the answer is known:
         // it neither ends a working session nor takes away a half-filled form.
         if (next.status === 'unavailable' && (prev.status === 'signedIn' || prev.status === 'signedOut' || prev.status === 'refused')) return prev;
-        const notice = next.status === 'signedIn' ? null : next.status === 'refused' ? reason : warning ?? (owesTwoStep ? TWO_STEP_NEEDED : prev.status === 'signedIn' ? SESSION_ENDED : prev.status === 'refused' ? null : prev.notice);
+        // The two-step reason is only as good as the answer it came from: any other answer drops it.
+        const notice = next.status === 'signedIn' ? null : next.status === 'refused' ? reason : warning ?? (owesTwoStep ? TWO_STEP_NEEDED : prev.status === 'signedIn' ? SESSION_ENDED : prev.status === 'refused' || prev.notice === TWO_STEP_NEEDED ? null : prev.notice);
         return { ...next, notice };
       });
       if (next.status !== 'unavailable') uncover();

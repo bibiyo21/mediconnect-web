@@ -98,6 +98,20 @@ for (const scheme of ['light', 'dark'] as const) {
       await checkPage(page);
     });
 
+    test('once the server answers an ordinary 401, the reason is gone for whoever is there', async ({ page }) => {
+      const state = await mockApi(page);
+      state.session = 'limited';
+      await page.goto('/sign-in');
+      await expect(page.getByText(REASON)).toBeVisible();
+      // In another tab somebody else signed in and out; then this one is looked at again.
+      state.session = 'none';
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await expect(page.getByText(REASON)).toHaveCount(0);
+      await expect(page.getByText(/two-step/i)).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+      await checkPage(page);
+    });
+
     test('an account that has two-step sign-in is asked for its code, as the reason says', async ({ page }) => {
       const state = await mockApi(page);
       state.session = 'limited';

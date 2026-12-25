@@ -495,3 +495,14 @@ describe('changed terms of an HMO visit', () => {
     expect(alert.textContent).toContain('approve');
   });
 });
+
+// W-4 (qa-fees26): the new end of free cancellation is written in the clinic's time zone.
+it('writes a changed free-cancellation time in the time zone of the clinic', async () => {
+  routes[`GET /doctors/${DOCTOR}/availability`] = [ok<Data<'/doctors/{doctorId}/availability'>>([{ ...slot, timezone: 'Asia/Tokyo' }])];
+  routes[TERMS] = [ok<Terms>(terms()), ok<Terms>(terms({ terms_hash: 'hash-2', cancellation: { rule: 'DEADLINE', free_cancellation_hours: 48, free_cancel_until: '2027-01-03T01:00:00Z' } }))];
+  routes['POST /appointments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'The terms changed.', 'terms_changed')];
+  await review();
+  await pick(/Pay everything online/);
+  await press('Reserve this time');
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Free cancellation now ends .*Jan 3, 2027, 10:00 AM \(Asia\/Tokyo\)/);
+});

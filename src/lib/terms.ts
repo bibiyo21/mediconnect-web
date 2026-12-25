@@ -45,7 +45,7 @@ export function freeCancelText({ free_cancel_until: until, free_cancellation_hou
 }
 
 /** What a patient would notice between two readings, for "the terms changed". */
-export function termsChanges(before: Terms, after: Terms): string[] {
+export function termsChanges(before: Terms, after: Terms, timeZone: string): string[] {
   const out: string[] = [];
   const money = (name: string, was: Terms['total_due'], now: Terms['total_due']) => {
     if (was.amount !== now.amount) out.push(`${name}: was ${formatFee(was)}, now ${formatFee(now)}`);
@@ -60,6 +60,6 @@ export function termsChanges(before: Terms, after: Terms): string[] {
   if (ways(before) !== ways(after) && after.payment_options.length > 0) out.push(`Ways to pay now: ${ways(after)}`);
   if (before.approval_mode !== after.approval_mode) out.push(after.approval_mode === 'MANUAL' ? 'The clinic now has to approve the booking' : 'The clinic no longer has to approve the booking');
   const until = after.cancellation.free_cancel_until;
-  if (before.cancellation.free_cancel_until !== until) out.push(`Free cancellation now ends ${formatWhen(until)}`);
+  if (before.cancellation.free_cancel_until !== until) out.push(`Free cancellation now ends ${formatWhen(until, timeZone)}`);
   return out;
 }

@@ -230,7 +230,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         setBookUnknown(false);
         setChoice('');
         const next = await loadTerms(held, payer);
-        if (next !== 'gone') setChanges(next ? termsChanges(current, next) : []);
+        if (next !== 'gone') setChanges(next ? termsChanges(current, next, held.slot.timezone) : []);
       } else if (error instanceof ApiError && (error.code === 'SLOT_UNAVAILABLE' || error.status === 404)) {
         const why = error.status === 404 ? HOLD_ENDED : error.message;
         startAgain(bookUnknown || why.includes('already used') ? `${why} ${CHECK_MINE}` : why);

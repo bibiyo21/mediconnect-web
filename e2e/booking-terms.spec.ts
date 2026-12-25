@@ -1,0 +1,115 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+import { anAccount, anAppointment, type Data, type Schema } from '../tests/contract';
+
+/** Booking fees: terms, how to pay and the visit screens. The browser's API calls are mocked. Synthetic data only. */
+const DOCTOR = '01a1ed01-0000-7000-8000-00000000d001'; // served by e2e/mock-api.mts for the server-rendered parts
+const SLOT = '01a1ed01-0000-7000-8000-0000000005a1';
+const VISIT = '01a1ed01-0000-7000-8000-0000000000a1';
+const headers = { 'Access-Control-Allow-Origin': 'http://localhost:3000', 'Access-Control-Allow-Credentials': 'true' };
+const day = new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10);
+const startsAt = `${day}T01:00:00Z`;
+const php = (amount: number) => ({ amount, currency: 'PHP' });
+const slot: Schema<'AvailabilitySlotResource'> = { slot_id: SLOT, starts_at: startsAt, ends_at: `${day}T01:20:00Z`, local_date: day, timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
+const terms = (over: Partial<Schema<'HoldTermsResource'>> = {}): Schema<'HoldTermsResource'> => ({
+  reservation_id: 'r1', payer_type: 'SELF_PAY', terms_hash: 'hash-1', consultation_fee: php(100000), reservation_fee: php(10000), reservation_fee_deductible: true,
+  follow_up_reduction: php(10000), total_due: php(100000), approval_mode: 'AUTO', hold_expires_at: `${day}T00:00:00Z`,
+  payment_options: [
+    { choice: 'RESERVATION_FEE', online_due: php(10000), at_clinic_due: php(90000) },
+    { choice: 'FULL_ONLINE', online_due: php(100000), at_clinic_due: php(0) },
+  ],
+  cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: startsAt }, ...over,
+});
+
+async function mockApi(page: Page, options: { changed?: boolean; visit?: Partial<Data<'/appointments/{id}'>> } = {}) {
+  const state = { bodies: [] as unknown[], reads: 0 };
+  await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
+  await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
+  await page.route(/:3999\/api\/v1\//, async (route) => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') {
+      return route.fulfill({ status: 204, headers: { ...headers, 'Access-Control-Allow-Headers': 'Accept, Content-Type, X-XSRF-TOKEN, Idempotency-Key, X-Account-Id', 'Access-Control-Allow-Methods': 'GET, POST, DELETE' } });
+    }
+    const path = new URL(request.url()).pathname.replace('/api/v1', '');
+    const ok = <T = never,>(data: NoInfer<T>, status = 200) => route.fulfill({ status, headers, json: { success: true, data, meta: {}, message: null } });
+    const fail = (status: number, code: string, reason_code?: string) => route.fulfill({ status, headers, json: { success: false, code, message: 'Refused.', errors: {}, reason_code } });
+    switch (`${request.method()} ${path}`) {
+      case 'GET /auth/me':
+        return ok<Data<'/auth/me'>>(anAccount());
+      case `GET /doctors/${DOCTOR}/availability`:
+        return ok<Data<'/doctors/{doctorId}/availability'>>([slot]);
+      case 'GET /appointments':
+        return ok<Data<'/appointments'>>([]);
+      case 'GET /patients/me/dependents':
+        return ok<Data<'/patients/me/dependents'>>([]);
+      case 'POST /availability/holds':
+        return ok<Data<'/availability/holds', 'post'>>({ reservation_id: 'r1', slot_id: SLOT, starts_at: startsAt, ends_at: slot.ends_at, expires_at: new Date(Date.now() + 600_000).toISOString() }, 201);
+      case 'GET /availability/holds/r1/terms':
+        return ok<Schema<'HoldTermsResource'>>(options.changed && state.reads++ > 0 ? terms({ terms_hash: 'hash-2', consultation_fee: php(120000), total_due: php(120000) }) : terms());
+      case 'POST /appointments':
+        state.bodies.push(request.postDataJSON());
+        if (options.changed && state.bodies.length === 1) return fail(409, 'INVALID_STATE_TRANSITION', 'terms_changed');
+        return ok<Data<'/appointments', 'post'>>(anAppointment({ status: 'PENDING_PAYMENT', hold_expires_at: new Date(Date.now() + 600_000).toISOString(), due_at_clinic: php(90000), paid_online: php(0), due_online: php(10000) }), 201);
+      case `GET /appointments/${VISIT}`:
+        return ok<Data<'/appointments/{id}'>>(anAppointment(options.visit));
+      default:
+        return fail(404, 'NOT_FOUND');
+    }
+  });
+  return state;
+}
+
+/** At the project's width and at 320 px: nothing scrolls sideways, and the axe scan passes. */
+async function checkPage(page: Page) {
+  const size = page.viewportSize()!;
+  for (const width of [size.width, 320]) {
+    await page.setViewportSize({ width, height: size.height });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  }
+  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+  expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+  await page.setViewportSize(size);
+}
+
+const toReview = async (page: Page) => {
+  await page.goto(`/book/${DOCTOR}?slot=${SLOT}`);
+  await page.getByRole('button', { name: 'Hold this time' }).click();
+  await expect(page.getByRole('heading', { name: 'Price and terms' })).toBeVisible();
+};
+
+test('terms, a required choice made by keyboard, and what is still to pay', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const api = await mockApi(page);
+  await toReview(page);
+  await expect(page.getByText('Reservation fee reduced for your follow-up visit: ₱100.00 off')).toBeVisible();
+  await page.getByRole('button', { name: 'Book this time' }).press('Enter');
+  await expect(page.getByText('Choose how to pay.')).toBeVisible();
+  await expect(page.getByRole('radio', { name: /Pay the reservation fee online/ })).toBeFocused();
+  await checkPage(page);
+  await page.getByRole('radio', { name: /Pay the reservation fee online/ }).press('Space');
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Reserve this time' }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Waiting for payment (not confirmed)' })).toBeFocused();
+  await expect(page.getByText('Still to pay online')).toBeVisible();
+  await expect(page.getByText('₱900.00')).toBeVisible();
+  expect(api.bodies).toEqual([{ reservation_id: 'r1', payer_type: 'SELF_PAY', accepted_terms: 'hash-1', payment_choice: 'RESERVATION_FEE' }]);
+  await checkPage(page);
+});
+
+test('changed terms are shown and asked again before anything is booked', async ({ page }) => {
+  const api = await mockApi(page, { changed: true });
+  await toReview(page);
+  await page.getByRole('radio', { name: /Pay everything online/ }).check();
+  await page.getByRole('button', { name: 'Reserve this time' }).click();
+  await expect(page.getByText('Consultation fee: was ₱1,000.00, now ₱1,200.00')).toBeVisible();
+  expect(api.bodies).toHaveLength(1);
+  await checkPage(page);
+});
+
+test('a declined visit says so, without a payment or a refund', async ({ page }) => {
+  await mockApi(page, { visit: { status: 'CANCELLED', cancellation_reason: 'BOOKING_DECLINED', cancelled_by_party: 'CLINIC', due_at_clinic: php(0) } });
+  await page.goto(`/account/appointments/${VISIT}`);
+  await expect(page.getByText('The clinic declined this booking request.', { exact: false })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/refund/i)).toHaveCount(0);
+  await checkPage(page);
+});

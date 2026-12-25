@@ -24,6 +24,8 @@ const REFUSALS: Record<string, { text: string; again?: boolean }> = {
   reschedule_window_closed: { text: 'It is now too close to the visit to move this paid appointment here. Contact the clinic.' },
   reschedule_other_patient: { text: 'The held time was for a different patient. Please choose a time again.', again: true },
   reschedule_other_service: { text: 'That time is for a different service. Choose another time. To change the service, contact the clinic.', again: true },
+  reschedule_needs_approval: { text: 'The clinic approved this time, so it cannot be moved here. Ask the clinic for a new time, or cancel and book again.' },
+  reschedule_terms_changed: { text: 'The clinic’s booking rules changed for that time, so this visit cannot be moved there. Choose another time, or cancel and book again.', again: true },
   reschedule_price_differs: { text: 'The fee for this service has changed, so this appointment cannot be moved. Contact the clinic.' },
 };
 

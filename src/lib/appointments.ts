@@ -64,12 +64,53 @@ export function freeCancelAfterAccept(until: string, timeZone?: string, now: Dat
 
 export type CancellationPreview = NonNullable<AppointmentDetail['cancellation_preview']>;
 
+type Money = Pick<Appointment, 'due_at_clinic' | 'paid_online' | 'due_online'>;
+
+/**
+ * The money lines of a visit, from the server's figures only. An amount that is not sent, or is null (not this caller's to
+ * see), has no line: it is never shown as zero.
+ */
+export function moneyLines(a: Money & Pick<Appointment, 'status'>): [string, string][] {
+  const lines: [string, string][] = [];
+  const off = a.status === 'CANCELLED' || a.status === 'EXPIRED' || a.status === 'NO_SHOW';
+  if (a.paid_online && a.paid_online.amount > 0) lines.push([off ? 'Paid online, not returned so far' : 'Paid online', formatFee(a.paid_online)]);
+  if (a.due_online && a.due_online.amount > 0) lines.push(['Still to pay online', formatFee(a.due_online)]);
+  // No desk payment is recorded yet, so a completed visit cannot be said to owe it.
+  if (a.due_at_clinic && a.due_at_clinic.amount > 0) lines.push([a.status === 'COMPLETED' ? 'Set to be paid at the clinic' : 'To pay at the clinic', formatFee(a.due_at_clinic)]);
+  return lines;
+}
+
+/** To be paid at the clinic only: nothing is, or was, paid online. */
+export const paysAtClinic = (a: Money) => a.due_at_clinic !== undefined && a.paid_online === undefined;
+
+/** The wait for the clinic's answer, or null when the visit is not waiting. */
+export function waitingNote(a: Pick<Appointment, 'status' | 'confirm_by' | 'timezone'>, now: Date = new Date()): string | null {
+  if (a.status !== 'PENDING_CONFIRMATION') return null;
+  const base = 'Your visit is not confirmed yet.';
+  if (!a.confirm_by) return `${base} The clinic has not answered.`;
+  const at = formatWhen(a.confirm_by, a.timezone);
+  return Date.parse(a.confirm_by) > now.getTime()
+    ? `${base} The clinic has until ${at} to answer. If it does not, the request expires.`
+    : `${base} The clinic had until ${at} to answer, so the request is expiring.`;
+}
+
+/** The clinic never answered. Only the single read says so (its history). */
+export const unanswered = (a: { status: Appointment['status']; history?: { to_status: string; reason: string | null }[] }) =>
+  a.status === 'EXPIRED' && !!a.history?.some((h) => h.to_status === 'EXPIRED' && h.reason === 'APPROVAL_EXPIRED');
+
+export function statusLabel(a: { status: Appointment['status']; cancellation_reason?: string | null; history?: { to_status: string; reason: string | null }[] }): string {
+  if (a.status === 'CANCELLED' && a.cancellation_reason === 'BOOKING_DECLINED') return 'Declined by the clinic';
+  return unanswered(a) ? 'Expired without an answer' : STATUS_LABELS[a.status];
+}
+
 /** What cancelling would do about money. Worded only from `refund_request_amount`: a request staff decide, never money sent. */
-export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }): string {
+export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }, visit: Money = {}): string {
   if (preview.refund_request_amount) {
     return `Cancelling will open a refund request for ${formatFee(preview.refund_request_amount)}. Staff must approve it before any money is returned.`;
   }
   if (fee.amount === 0) return 'This appointment has no fee.';
+  if (paysAtClinic(visit)) return 'Nothing was paid online for this appointment, so cancelling costs you nothing online.';
+  if (visit.paid_online?.amount === 0) return 'We have not received an online payment for this appointment.';
   const ended = preview.refund_eligibility === 'NONE' ? 'The free cancellation period has ended. ' : '';
   return `${ended}Cancelling will not open a refund request. If you have paid, contact the clinic.`;
 }

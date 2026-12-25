@@ -8,7 +8,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
-import { formatFee, formatWhen, inDoubt, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
+import { formatFee, formatWhen, inDoubt, paysAtClinic, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
 type Method = Payment['method'];
@@ -241,6 +241,8 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
   const unpaid = a.status === 'PENDING_PAYMENT';
   // Nothing to say: no payment was ever started and none can be started now.
   if (payment === 'hidden' || (payment === 'none' && !unpaid && a.status !== 'EXPIRED')) return null;
+  // To be paid at the clinic: no reserved time ran out unpaid. A payment that does exist is still shown.
+  if (paysAtClinic(a) && (payment === 'none' || payment === 'loading')) return null;
   if (!unpaid && a.status !== 'EXPIRED' && (payment === 'loading' || payment === 'error')) {
     return payment === 'loading' ? null : (
       <p className="muted small">We could not load the payment details. <button type="button" className="slot" onClick={() => void load()}>Try again</button></p>
@@ -310,7 +312,7 @@ export function PaymentPanel({ appointment: a, onChanged }: { appointment: Appoi
           if (!method) return setMethodError('Choose how to pay.');
           void start(method);
         }}>
-          <p>To confirm this appointment, pay {formatFee(a.fee)}. You enter wallet or card details on the payment provider&apos;s page, not here.</p>
+          <p>To confirm this appointment, pay {a.paid_online === undefined ? formatFee(a.fee) : a.due_online ? formatFee(a.due_online) : 'the reservation fee'}. You enter wallet or card details on the payment provider&apos;s page, not here.</p>
           <SelectField label="Payment method" value={method} disabled={unknown || busy} error={methodError} onChange={(e) => { setMethod(e.target.value as Method); setMethodError(''); }}>
             <option value="">Choose a method</option>
             {Object.entries(METHODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

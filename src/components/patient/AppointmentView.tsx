@@ -7,9 +7,10 @@ import { CoveragePanel } from '@/components/patient/CoveragePanel';
 import { MoveAppointment } from '@/components/patient/MoveAppointment';
 import { PaymentPanel } from '@/components/patient/PaymentPanel';
 import { RescheduleProposal } from '@/components/patient/RescheduleProposal';
+import { MoneyLines, WaitingNotice } from '@/components/patient/VisitMoney';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, post, userMessage } from '@/lib/api';
-import { cancellationOutcome, formatDate, formatFee, formatWhen, inDoubt, STATUS_LABELS, unpaidMessage, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
+import { cancellationOutcome, formatDate, formatFee, formatWhen, inDoubt, statusLabel, unanswered, unpaidMessage, useIdempotencyKey, type AppointmentDetail, type CancellationPreview } from '@/lib/appointments';
 import { useSession } from '@/lib/session';
 
 type Reason = components['schemas']['CancelAppointmentRequest']['reason'];
@@ -157,6 +158,12 @@ export function AppointmentView({ id }: { id: string }) {
       <h1 ref={heading} tabIndex={-1}>Appointment {a.reference_code}</h1>
       {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
       {a.status === 'PENDING_PAYMENT' ? <p className="notice notice--warning" role="note">{unpaidMessage(a.hold_expires_at, a.timezone)}</p> : null}
+      <WaitingNotice visit={a} />
+      {statusLabel(a) === 'Declined by the clinic' || unanswered(a) ? (
+        <p className="notice notice--warning" role="note">
+          {unanswered(a) ? 'The clinic did not answer in time, so this request expired.' : 'The clinic declined this booking request.'} You do not have a visit. <Link href={`/book/${a.doctor.id}`}>Choose another time</Link>
+        </p>
+      ) : null}
       {a.needs_rescheduling ? <p className="notice notice--warning" role="note">The clinic changed its schedule and this appointment needs a new time. {a.reschedule_proposal ? 'See the proposed time below.' : a.allowed_actions.includes('reschedule') ? 'Move it below, or contact the clinic.' : 'Contact the clinic.'}</p> : null}
       {a.reschedule_proposal && !moving && !asking ? (
         <RescheduleProposal
@@ -175,7 +182,7 @@ export function AppointmentView({ id }: { id: string }) {
         />
       ) : null}
       <dl className="facts">
-        <dt>Status</dt><dd>{STATUS_LABELS[a.status]}</dd>
+        <dt>Status</dt><dd>{statusLabel(a)}</dd>
         <dt>When</dt><dd>{formatWhen(a.starts_at, a.timezone)}</dd>
         <dt>Doctor</dt><dd>{a.doctor.display_name}</dd>
         <dt>Where</dt><dd>{a.location ? `${a.location.clinic_name}, ${a.location.name}` : 'Online'}</dd>
@@ -183,6 +190,7 @@ export function AppointmentView({ id }: { id: string }) {
         <dt>Patient</dt><dd>{a.patient.first_name} {a.patient.last_name}</dd>
         <dt>Payment</dt><dd>{a.payer_type === 'HMO' ? (a.coverage?.self_pay_consented ? 'You pay the fee yourself' : 'HMO') : 'Self-pay'}</dd>
         <dt>Fee</dt><dd>{formatFee(a.fee)}</dd>
+        <MoneyLines visit={a} />
         {/* refund_eligibility is what the policy allows, not money returned; PaymentPanel shows real refunds. */}
       </dl>
 
@@ -221,7 +229,7 @@ export function AppointmentView({ id }: { id: string }) {
                 <p><Button type="button" variant="secondary" onClick={() => void readOutcome()}>Check again</Button></p>
               </>
             ) : null}
-            {typeof shown === 'object' && shown.preview ? <p className="notice notice--warning" role="status">{cancellationOutcome(shown.preview, a.fee)}</p> : null}
+            {typeof shown === 'object' && shown.preview ? <p className="notice notice--warning" role="status">{cancellationOutcome(shown.preview, a.fee, a)}</p> : null}
             <SelectField label="Reason" value={reason} autoFocus disabled={unknown} onChange={(e) => setReason(e.target.value as Reason)} error={errors.reason}>
               <option value="">Choose a reason</option>
               {REASONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}

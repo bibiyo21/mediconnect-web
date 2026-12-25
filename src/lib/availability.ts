@@ -89,4 +89,4 @@ export function nextOpenLines(
  * read as "closed" (CLAUDE.md §32.8). "2 weeks" follows NEXT_OPEN_DAYS (14).
  */
 export const NEXT_OPEN_NONE = `No appointment times listed for the next ${NEXT_OPEN_DAYS / 7} weeks. The clinic may have other times or walk-ins.`;
-export const NEXT_OPEN_GUIDE = 'Philippine time. These times are a guide and can change. A time is yours only once you hold it, and a booking with a fee is not confirmed yet.';
+export const NEXT_OPEN_GUIDE = 'Philippine time. These times are a guide and can change. A time is yours only once you hold it, and holding it does not confirm a visit.';

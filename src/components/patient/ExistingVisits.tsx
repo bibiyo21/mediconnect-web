@@ -8,7 +8,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@/components/ui';
 import { ApiError, getPage } from '@/lib/api';
-import { formatWhen, STATUS_LABELS, type Appointment } from '@/lib/appointments';
+import { formatWhen, statusLabel, type Appointment } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
 const OVER: Appointment['status'][] = ['COMPLETED', 'CANCELLED', 'EXPIRED', 'NO_SHOW'];
@@ -72,7 +72,7 @@ export function ExistingVisits({ doctorId }: { doctorId: string }) {
         <ul>
           {visits.map((a) => (
             <li key={a.id}>
-              <Link href={`/account/appointments/${a.id}`}>{formatWhen(a.starts_at, a.timezone)}</Link>: {STATUS_LABELS[a.status]}, for {a.patient.first_name} {a.patient.last_name}
+              <Link href={`/account/appointments/${a.id}`}>{formatWhen(a.starts_at, a.timezone)}</Link>: {statusLabel(a)}, for {a.patient.first_name} {a.patient.last_name}
             </li>
           ))}
         </ul>

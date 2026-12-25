@@ -123,4 +123,4 @@ export const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Sa
 
 /** One statement of what can be booked, used by the home page and every directory page (CLAUDE.md §32.8). */
 export const BOOKING_STATUS =
-  "You can book in-person visits from a doctor's profile. A visit with a fee is confirmed only after you pay online, and online payment is still being set up and may not work yet. A time that is not paid for is released. If a doctor accepts your HMO you can choose it when you book; the clinic confirms coverage separately.";
+  "You can book in-person visits from a doctor's profile. A visit that needs online payment is confirmed only after you pay online, and online payment is still being set up and may not work yet. A time that is not paid for is released. If a doctor accepts your HMO you can choose it when you book; the clinic confirms coverage separately.";

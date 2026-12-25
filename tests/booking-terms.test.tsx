@@ -1,0 +1,385 @@
+// Booking fees: the patient's booking terms, how to pay and what every visit screen says about money.
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppointmentList } from '@/components/patient/AppointmentList';
+import { AppointmentView } from '@/components/patient/AppointmentView';
+import { BookingFlow } from '@/components/patient/BookingFlow';
+import { PaymentReturn } from '@/components/patient/PaymentReturn';
+import { SessionProvider } from '@/lib/session';
+import { anAccount, anAppointment, aProfile, type Card, type Data, type Schema } from './contract';
+
+const DOCTOR = '01a1ed01-0000-7000-8000-00000000d001';
+const SLOT = '01a1ed01-0000-7000-8000-0000000005a1';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(`slot=${SLOT}`),
+}));
+
+type Terms = Schema<'HoldTermsResource'>;
+type Detail = Data<'/appointments/{id}'>;
+type Booked = Data<'/appointments', 'post'>;
+
+const inTwoDays = new Date(Date.now() + 2 * 86400_000).toISOString();
+const holdEnds = new Date(Date.now() + 600_000).toISOString();
+const slot: Schema<'AvailabilitySlotResource'> = { slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, local_date: inTwoDays.slice(0, 10), timezone: 'Asia/Manila', clinic_location_id: 'l1', doctor_service_id: 'sv1', service_name: 'Consultation', consultation_type: 'IN_PERSON', doctor_service_mode_id: 'm1' };
+const php = (amount: number) => ({ amount, currency: 'PHP' });
+const atClinic = { choice: 'CLINIC' as const, online_due: php(0), at_clinic_due: php(100000), approval_mode: 'AUTO' as const };
+const feeOnline = { choice: 'RESERVATION_FEE' as const, online_due: php(20000), at_clinic_due: php(80000) };
+const allOnline = { choice: 'FULL_ONLINE' as const, online_due: php(100000), at_clinic_due: php(0) };
+const terms = (over: Partial<Terms> = {}): Terms => ({
+  reservation_id: 'r1', payer_type: 'SELF_PAY', terms_hash: 'hash-1', consultation_fee: php(100000), reservation_fee: php(20000), reservation_fee_deductible: true,
+  follow_up_reduction: php(0), total_due: php(100000), payment_options: [feeOnline, allOnline], approval_mode: 'AUTO',
+  cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: '2027-01-04T01:00:00Z' }, hold_expires_at: holdEnds, ...over,
+});
+
+type Reply = [number, object] | 'network' | 'hang';
+const ok = <T = never,>(data: NoInfer<T>, status = 200): Reply => [status, { success: true, data, meta: {}, message: null }];
+const refuse = (status: number, code: string, message: string, reason_code?: string, errors: Record<string, string[]> = {}): Reply => [status, { success: false, code, message, errors, reason_code }];
+
+const TERMS = 'GET /availability/holds/r1/terms';
+let routes: Record<string, Reply[]>;
+let calls: { route: string; key: string | undefined; body: unknown; query: string }[];
+
+beforeEach(() => {
+  calls = [];
+  routes = {
+    'GET /auth/me': [ok<Data<'/auth/me'>>(anAccount())],
+    'GET /patients/me': [ok<Data<'/patients/me'>>(aProfile())],
+    [`GET /doctors/${DOCTOR}/availability`]: [ok<Data<'/doctors/{doctorId}/availability'>>([slot])],
+    'GET /appointments': [ok<Data<'/appointments'>>([])],
+    'GET /patients/me/dependents': [ok<Data<'/patients/me/dependents'>>([])],
+    'POST /availability/holds': [ok<Data<'/availability/holds', 'post'>>({ reservation_id: 'r1', slot_id: SLOT, starts_at: inTwoDays, ends_at: inTwoDays, expires_at: holdEnds }, 201)],
+    [TERMS]: [ok<Terms>(terms())],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    const { pathname, search } = new URL(url);
+    const path = pathname.replace('/api/v1', '');
+    if (path === '/sanctum/csrf-cookie') return new Response(null, { status: 204 });
+    const route = `${init.method ?? 'GET'} ${path}`;
+    calls.push({ route, query: search, key: (init.headers as Record<string, string>)?.['Idempotency-Key'], body: init.body ? JSON.parse(String(init.body)) : undefined });
+    const queue = routes[route] ?? [refuse(404, 'NOT_FOUND', 'Not found.')];
+    const reply = queue.length > 1 ? queue.shift()! : queue[0];
+    if (reply === 'network') throw new TypeError('offline');
+    if (reply === 'hang') return new Promise<Response>(() => {});
+    return Response.json(reply[1], { status: reply[0] });
+  }));
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const sent = (route: string) => calls.filter((c) => c.route === route);
+const press = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }));
+const pick = async (name: RegExp) => fireEvent.click(await screen.findByRole('radio', { name }));
+const flow = (fee = '₱1,000.00') => render(<SessionProvider><BookingFlow doctorId={DOCTOR} doctorName="Dr. Test" services={[{ id: 'sv1', name: 'Consultation', minutes: 20, fee }]} locations={[{ id: 'l1', label: 'Test Clinic' }]} /></SessionProvider>);
+/** Signed in, a time held: the review step. */
+const review = async (fee?: string) => {
+  flow(fee);
+  await press('Hold this time');
+  await screen.findByRole('heading', { name: 'Check and book' });
+};
+const booked = (over: Partial<Booked> = {}) => ok<Booked>({ ...anAppointment({ status: 'CONFIRMED' }), ...over }, 201);
+const page = () => document.body.textContent ?? '';
+
+describe('while the server has no booking terms (404)', () => {
+  beforeEach(() => {
+    delete routes[TERMS];
+  });
+
+  it('looks and sends as before: no terms, no accepted_terms, no payment_choice', async () => {
+    routes['POST /appointments'] = [booked({ status: 'PENDING_PAYMENT', hold_expires_at: holdEnds })];
+    await review();
+    expect(screen.getByText('Listed fee')).toBeTruthy();
+    expect(page()).toContain('Reserving does not confirm your visit; payment does.');
+    expect(screen.queryByText(/reservation fee/i)).toBeNull();
+    await press('Reserve this time');
+    await screen.findByRole('heading', { name: 'Waiting for payment (not confirmed)' });
+    expect(sent('POST /appointments')[0].body).toEqual({ reservation_id: 'r1', payer_type: 'SELF_PAY' });
+  });
+
+  it('does not ask again when the patient changes to an HMO card', async () => {
+    routes['GET /patients/me/hmo-memberships'] = [ok<Card[]>([])];
+    await review();
+    fireEvent.click(screen.getByRole('radio', { name: 'Use an HMO card' }));
+    await screen.findByText('There is no HMO card you can use for this visit.');
+    expect(sent(TERMS)).toHaveLength(1);
+  });
+});
+
+describe('a failed terms read', () => {
+  it.each<[string, Reply]>([
+    ['a server error', refuse(500, 'SERVER_ERROR', 'boom')],
+    ['no connection', 'network'],
+    ['a 404 that is not from the API', [404, { message: 'proxy' }]],
+  ])('is an error with a retry after %s, never the old flow', async (_, reply) => {
+    routes[TERMS] = [reply, ok<Terms>(terms())];
+    await review();
+    expect((await screen.findByRole('alert')).textContent).toContain('We could not check the price and terms');
+    const button = screen.getByRole('button', { name: 'Reserve this time' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(sent('POST /appointments')).toHaveLength(0);
+    await press('Check the terms again');
+    await screen.findByRole('radio', { name: /Pay everything online/ });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('sends the patient back to the times when the time can no longer be booked', async () => {
+    routes[TERMS] = [refuse(409, 'SLOT_UNAVAILABLE', 'This time is too close for the clinic to approve it. Please choose a later time.')];
+    flow();
+    await press('Hold this time');
+    expect((await screen.findByRole('alert')).textContent).toContain('too close for the clinic');
+    expect(screen.getByRole('heading', { name: 'Choose a time' })).toBeTruthy();
+  });
+});
+
+describe('before booking', () => {
+  it('shows the fees, what is paid now and at the clinic, and the cancellation rule', async () => {
+    await review();
+    expect(page()).toContain('Consultation fee₱1,000.00');
+    expect(page()).toContain('Reservation fee₱200.00, part of the consultation fee');
+    expect(page()).toContain('Total for this visit₱1,000.00');
+    expect(screen.getByRole('radio', { name: /Pay the reservation fee online.*₱200\.00 now.*₱800\.00 at the clinic/ })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: /Pay everything online.*₱1,000\.00 now/ })).toBeTruthy();
+    expect(screen.queryByRole('radio', { name: /Pay at the clinic/ })).toBeNull();
+    expect(page()).toMatch(/Cancel free until .*Jan 4, 2027/);
+    expect(page()).not.toContain('Listed fee');
+  });
+
+  it('asks which way to pay, books nothing until one is chosen, and sends the choice with the terms', async () => {
+    routes['POST /appointments'] = [booked({ status: 'PENDING_PAYMENT', hold_expires_at: holdEnds, due_at_clinic: php(80000), paid_online: php(0), due_online: php(20000) })];
+    await review();
+    await screen.findByRole('radio', { name: /Pay everything online/ });
+    await press('Book this time');
+    expect((await screen.findByRole('alert')).textContent).toContain('Choose how to pay.');
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: /Pay the reservation fee online/ }));
+    expect(sent('POST /appointments')).toHaveLength(0);
+    await pick(/Pay the reservation fee online/);
+    expect(page()).toContain('Reserving does not confirm your visit; payment does.');
+    await press('Reserve this time');
+    await screen.findByRole('heading', { name: 'Waiting for payment (not confirmed)' });
+    expect(sent('POST /appointments')[0].body).toEqual({ reservation_id: 'r1', payer_type: 'SELF_PAY', accepted_terms: 'hash-1', payment_choice: 'RESERVATION_FEE' });
+    expect(page()).toContain('Still to pay online₱200.00');
+    expect(page()).toContain('To pay at the clinic₱800.00');
+    expect(page()).not.toContain('Paid online');
+  });
+
+  it('shows one way to pay as a fact: paying at the clinic, with no refund talk', async () => {
+    routes[TERMS] = [ok<Terms>(terms({ reservation_fee: php(0), payment_options: [atClinic] }))];
+    routes['POST /appointments'] = [booked({ due_at_clinic: php(100000) })];
+    await review();
+    await screen.findByText(/Booking confirms your visit/);
+    expect(screen.queryByRole('radio', { name: /Pay/ })).toBeNull();
+    expect(page()).toContain('How you payPay at the clinic');
+    expect(page()).toContain('Reservation feeNone');
+    expect(page()).toContain('cancelling costs you nothing online');
+    expect(page()).not.toMatch(/refund/i);
+    expect(page()).not.toContain('payment does');
+    await press('Book this time');
+    await screen.findByRole('heading', { name: 'Appointment confirmed' });
+    expect(sent('POST /appointments')[0].body).toEqual({ reservation_id: 'r1', payer_type: 'SELF_PAY', accepted_terms: 'hash-1', payment_choice: 'CLINIC' });
+    expect(page()).toContain('To pay at the clinic₱1,000.00');
+  });
+
+  it.each([
+    [{ reservation_fee: php(0), follow_up_reduction: php(20000), payment_options: [atClinic] }, 'Reservation fee waived for your follow-up visit: ₱200.00 off'],
+    [{ reservation_fee: php(10000), follow_up_reduction: php(10000) }, 'Reservation fee reduced for your follow-up visit: ₱100.00 off'],
+  ])('labels a follow-up only as the server says (%#)', async (over, label) => {
+    routes[TERMS] = [ok<Terms>(terms(over))];
+    await review();
+    await screen.findByText(label);
+  });
+
+  it('says that the clinic must approve, and that the request has a deadline once sent', async () => {
+    routes[TERMS] = [ok<Terms>(terms({ consultation_fee: php(0), reservation_fee: php(0), total_due: php(0), payment_options: [], approval_mode: 'MANUAL' }))];
+    routes['POST /appointments'] = [booked({ status: 'PENDING_CONFIRMATION', fee: php(0), confirm_by: '2027-01-04T01:00:00Z' })];
+    await review('Free');
+    await screen.findByText(/The clinic has to approve/);
+    expect(page()).not.toContain('Consultation fee');
+    await press('Send booking request');
+    await screen.findByRole('heading', { name: 'Waiting for the clinic (not confirmed)' });
+    expect(sent('POST /appointments')[0].body).toEqual({ reservation_id: 'r1', payer_type: 'SELF_PAY', accepted_terms: 'hash-1' });
+    expect(page()).toMatch(/The clinic has until .*Jan 4, 2027.* to answer/);
+  });
+
+  it('keeps an HMO visit as before and sends its accepted terms without a payment choice', async () => {
+    const card: Card = { id: 'card1', patient_profile_id: 'p1', hmo: { id: 'h1', name: 'Test HMO', listed: true, regulator_not_listed: false }, submission: null, plan: null, membership_number_masked: '••••4321', member_name: 'Juan Testpatient', relationship_to_principal: null, principal_member_id: null, valid_from: null, valid_until: null, expired: false, verification_status: 'UNVERIFIED', coverage_requires_manual_confirmation: true };
+    routes['GET /patients/me/hmo-memberships'] = [ok<Card[]>([card])];
+    routes[TERMS] = [ok<Terms>(terms()), ok<Terms>(terms({ payer_type: 'HMO', terms_hash: 'hash-hmo', reservation_fee: php(0), payment_options: [] }))];
+    routes['POST /appointments'] = [booked({ payer_type: 'HMO' })];
+    await review();
+    fireEvent.click(screen.getByRole('radio', { name: 'Use an HMO card' }));
+    fireEvent.change(await screen.findByLabelText('HMO card'), { target: { value: 'card1' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Book this time' })).toHaveProperty('disabled', false));
+    expect(sent(TERMS)[1].query).toBe('?payer_type=HMO');
+    expect(page()).toContain('Listed fee');
+    expect(page()).not.toMatch(/Total for this visit|reservation fee/i);
+    await press('Book this time');
+    await screen.findByRole('heading', { name: 'Appointment confirmed' });
+    expect(sent('POST /appointments')[0].body).toEqual({ reservation_id: 'r1', payer_type: 'HMO', hmo_membership_id: 'card1', accepted_terms: 'hash-hmo' });
+  });
+});
+
+describe('sending the booking', () => {
+  it('sends one booking for a double press', async () => {
+    routes['POST /appointments'] = ['hang'];
+    await review();
+    await pick(/Pay everything online/);
+    const button = screen.getByRole('button', { name: 'Reserve this time' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(sent('POST /appointments')).toHaveLength(1));
+    expect(screen.getByRole('radio', { name: /Pay everything online/ }).closest('fieldset')).toHaveProperty('disabled', true);
+  });
+
+  it('retries an unanswered booking with the same key, and locks the choice', async () => {
+    routes['POST /appointments'] = ['network', booked({ status: 'PENDING_PAYMENT', hold_expires_at: holdEnds })];
+    await review();
+    await pick(/Pay everything online/);
+    await press('Reserve this time');
+    await screen.findByText(/We do not know whether your booking was made/);
+    expect(screen.getByRole('radio', { name: /Pay everything online/ }).closest('fieldset')).toHaveProperty('disabled', true);
+    await press('Reserve this time');
+    await screen.findByRole('heading', { name: 'Waiting for payment (not confirmed)' });
+    const [first, second] = sent('POST /appointments');
+    expect(second.key).toBe(first.key);
+    expect(second.body).toEqual(first.body);
+  });
+
+  it('after terms_changed reads them again, shows what changed, books nothing by itself and uses a new key', async () => {
+    routes[TERMS] = [ok<Terms>(terms()), ok<Terms>(terms({ terms_hash: 'hash-2', reservation_fee: php(30000), payment_options: [{ ...feeOnline, online_due: php(30000), at_clinic_due: php(70000) }, allOnline] }))];
+    routes['POST /appointments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'The terms changed.', 'terms_changed'), booked({ status: 'PENDING_PAYMENT', hold_expires_at: holdEnds })];
+    await review();
+    await pick(/Pay the reservation fee online/);
+    await press('Reserve this time');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('nothing was booked');
+    expect(alert.textContent).toContain('Reservation fee: was ₱200.00, now ₱300.00');
+    expect(sent('POST /appointments')).toHaveLength(1);
+    expect(screen.getByRole('radio', { name: /Pay the reservation fee online/ })).toHaveProperty('checked', false);
+    await pick(/Pay the reservation fee online/);
+    await press('Reserve this time');
+    await screen.findByRole('heading', { name: 'Waiting for payment (not confirmed)' });
+    const [first, second] = sent('POST /appointments');
+    expect(second.key).not.toBe(first.key);
+    expect(second.body).toMatchObject({ accepted_terms: 'hash-2' });
+  });
+
+  it('uses a new key after the choice changes', async () => {
+    routes['POST /appointments'] = [refuse(429, 'TOO_MANY_REQUESTS', 'slow down'), booked()];
+    await review();
+    await pick(/Pay everything online/);
+    await press('Reserve this time');
+    await screen.findByRole('alert');
+    await pick(/Pay the reservation fee online/);
+    await press('Reserve this time');
+    await screen.findByRole('heading', { name: 'Appointment confirmed' });
+    const [first, second] = sent('POST /appointments');
+    expect(second.key).not.toBe(first.key);
+  });
+
+  it.each(['This patient already has 3 upcoming appointments to pay at the clinic. Cancel one, or pay for this one online.', 'Your account already has 5 upcoming appointments to pay at the clinic. Cancel one, or pay for this one online.'])('says the limit plainly: %s', async (why) => {
+    routes[TERMS] = [ok<Terms>(terms({ reservation_fee: php(0), payment_options: [atClinic, allOnline] }))];
+    routes['POST /appointments'] = [refuse(422, 'VALIDATION_FAILED', 'Invalid.', undefined, { payment_choice: [why] })];
+    await review();
+    await pick(/Pay at the clinic/);
+    await press('Book this time');
+    expect((await screen.findByRole('alert')).textContent).toBe(why);
+  });
+});
+
+const view = (over: Partial<Detail>) => {
+  routes['GET /appointments/a1'] = [ok<Detail>(anAppointment(over))];
+  render(<SessionProvider><AppointmentView id="a1" /></SessionProvider>);
+  return screen.findByRole('heading', { name: 'Appointment MCTEST2345' });
+};
+const noPayment = refuse(404, 'NOT_FOUND', 'No payment.');
+
+describe('a visit', () => {
+  it('shows what was paid online and what is left, only from the server', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status: 'CONFIRMED', paid_online: php(20000), due_online: php(0), due_at_clinic: php(80000) });
+    expect(page()).toContain('Paid online₱200.00');
+    expect(page()).toContain('To pay at the clinic₱800.00');
+    expect(page()).not.toContain('Still to pay online');
+  });
+
+  it('shows nothing for amounts the server does not give', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status: 'CONFIRMED', paid_online: null, due_online: null, due_at_clinic: php(80000) });
+    expect(page()).not.toMatch(/Paid online|Still to pay online|₱0\.00/);
+  });
+
+  it('asks for the reservation fee, not the whole fee', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status: 'PENDING_PAYMENT', hold_expires_at: holdEnds, allowed_actions: ['pay'], paid_online: php(0), due_online: php(20000), due_at_clinic: php(80000) });
+    await screen.findByText(/To confirm this appointment, pay ₱200\.00\./);
+  });
+
+  it('waits for the clinic with its deadline', async () => {
+    await view({ status: 'PENDING_CONFIRMATION', confirm_by: '2027-01-04T01:00:00Z', fee: php(0) });
+    expect(page()).toMatch(/not confirmed yet\. The clinic has until .*Jan 4, 2027.* to answer\. If it does not, the request expires\./);
+  });
+
+  it.each<[string, Partial<Detail>, string, RegExp]>([
+    ['declined', { status: 'CANCELLED', cancellation_reason: 'BOOKING_DECLINED', cancelled_by_party: 'CLINIC' }, 'Declined by the clinic', /The clinic declined this booking request/],
+    ['expired unanswered', { status: 'EXPIRED', history: [{ from_status: 'PENDING_CONFIRMATION', to_status: 'EXPIRED', actor_type: 'SYSTEM', reason: 'APPROVAL_EXPIRED', occurred_at: '2027-01-04T01:00:00Z' }] }, 'Expired without an answer', /The clinic did not answer in time/],
+  ])('says it was %s', async (_, over, label, text) => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ ...over, due_at_clinic: php(0) });
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(page()).toMatch(text);
+    expect(screen.queryByRole('heading', { name: 'Payment' })).toBeNull();
+  });
+
+  it('never speaks of a refund when nothing was paid online', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status: 'CONFIRMED', allowed_actions: ['cancel'], due_at_clinic: php(100000), cancellation_preview: { refund_eligibility: null, refund_request_amount: null, free_cancel_until: null } });
+    await press('Cancel appointment');
+    await screen.findByText('Nothing was paid online for this appointment, so cancelling costs you nothing online.');
+    expect(screen.getByRole('button', { name: 'Yes, cancel it' }).closest('form')!.textContent).not.toMatch(/refund/i);
+  });
+
+  it('offers no move where the server offers none, and explains a refused move', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status: 'CONFIRMED', allowed_actions: ['cancel'] });
+    expect(screen.queryByRole('button', { name: 'Move appointment' })).toBeNull();
+  });
+
+  it.each([
+    ['reschedule_needs_approval', /The clinic approved this time/],
+    ['reschedule_terms_changed', /booking rules/],
+  ])('explains %s', async (reason, text) => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    routes[`GET /doctors/d1/availability`] = [ok<Data<'/doctors/{doctorId}/availability'>>([{ ...slot, clinic_location_id: null }])];
+    routes['POST /appointments/a1/reschedule'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'no', reason)];
+    routes['DELETE /availability/holds/r1'] = [ok<Data<'/availability/holds/{reservationId}', 'delete'>>({ reservation_id: 'r1', status: 'RELEASED' })];
+    await view({ status: 'CONFIRMED', allowed_actions: ['reschedule'] });
+    await press('Move appointment');
+    fireEvent.click(await screen.findByRole('button', { name: /^\d{1,2}:\d{2}/ }));
+    await press('Hold this time');
+    await press('Confirm new time');
+    await screen.findByText(text);
+  });
+
+  it('is listed with its money lines, deadline and declined state', async () => {
+    routes['GET /appointments'] = [ok<Data<'/appointments'>>([
+      anAppointment({ id: 'a1', status: 'PENDING_CONFIRMATION', confirm_by: '2027-01-04T01:00:00Z', due_at_clinic: php(100000) }),
+      anAppointment({ id: 'a2', status: 'CANCELLED', cancellation_reason: 'BOOKING_DECLINED' }),
+    ])];
+    render(<SessionProvider><AppointmentList /></SessionProvider>);
+    await screen.findByText('Declined by the clinic');
+    expect(page()).toContain('To pay at the clinic: ₱1,000.00');
+    expect(page()).toMatch(/The clinic has until .*Jan 4, 2027/);
+  });
+
+  it('says on the return page what is still to be paid at the clinic', async () => {
+    const payment: Data<'/payments/latest'> = { id: 'pay1', payable_type: 'APPOINTMENT', payable_id: 'a1', method: 'GCASH', amount: php(20000), due_at_clinic: php(80000), status: 'PAID', appointment_status: 'CONFIRMED', under_review: false, can_start_payment: false, cancel_requested: false, expires_at: holdEnds, paid_at: holdEnds, next_action: null, refund: null };
+    routes['GET /payments/latest'] = [ok<Data<'/payments/latest'>>(payment)];
+    routes['GET /appointments/a1'] = [ok<Detail>(anAppointment({ status: 'CONFIRMED' }))];
+    render(<SessionProvider><PaymentReturn /></SessionProvider>);
+    await screen.findByText('₱800.00 is to be paid at the clinic.');
+  });
+});

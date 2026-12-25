@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { SlotPicker } from '@/components/patient/SlotPicker';
 import { Button, Notice } from '@/components/ui';
 import { ApiError, del, get, post, userMessage } from '@/lib/api';
-import { formatFee, formatWhen, HOLD_ENDED, inDoubt, keepsKey, UNKNOWN_HOLD, useHoldRequest, useIdempotencyKey, type AppointmentDetail, type Hold } from '@/lib/appointments';
+import { formatFee, formatWhen, HOLD_ENDED, inDoubt, keepsKey, paysAtClinic, UNKNOWN_HOLD, useHoldRequest, useIdempotencyKey, type AppointmentDetail, type Hold } from '@/lib/appointments';
 import { moveNote } from '@/lib/hmo';
 import { NEXT_OPEN_DAYS, nextOpenWindow, openSlots, type AvailabilitySlot } from '@/lib/availability';
 import { useSession } from '@/lib/session';
@@ -171,6 +171,9 @@ export function MoveAppointment({ appointment: a, onClose }: Props) {
     await onClose(undefined, moveSent.current);
   };
 
+  // Free cancellation is counted from the new start; it matters only where money was paid online.
+  const paidOnline = a.payer_type !== 'HMO' && a.fee.amount > 0 && !paysAtClinic(a);
+
   if (hold) {
     return (
       <section className="booking" aria-labelledby="move">
@@ -183,6 +186,7 @@ export function MoveAppointment({ appointment: a, onClose }: Props) {
           <dt>Where</dt><dd>{place}</dd>
           <dt>Fee</dt><dd>{formatFee(a.fee)} (unchanged)</dd>
         </dl>
+        {paidOnline ? <p className="notice notice--warning" role="note">Free cancellation is counted from the new time, so after moving to a closer time you may no longer cancel for free.</p> : null}
         <div className="actions">
           <Button loading={busy} onClick={() => void move(hold)}>{busy ? 'Please wait…' : 'Confirm new time'}</Button>
           <Button variant="secondary" disabled={busy || moveUnknown} onClick={() => void chooseAnother(hold)}>Choose another time</Button>

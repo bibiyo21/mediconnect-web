@@ -444,3 +444,24 @@ describe('while a time is being held', () => {
     expect(sent('POST /appointments')[0].body).toMatchObject({ reservation_id: 'r1' });
   });
 });
+
+// W-2 (qa-fees26): moving can end free cancellation of a visit paid online, and the check screen says so.
+describe('the check of a new time', () => {
+  const WARNING = 'Free cancellation is counted from the new time, so after moving to a closer time you may no longer cancel for free.';
+  it.each<[string, Partial<Detail>, boolean]>([
+    ['a reservation fee paid online', { paid_online: php(20000), due_online: php(0), due_at_clinic: php(80000) }, true],
+    ['the whole fee paid online, booked without terms', {}, true],
+    ['a visit paid at the clinic', { due_at_clinic: php(100000) }, false],
+    ['an HMO visit', { payer_type: 'HMO' }, false],
+    ['a free visit', { fee: php(0) }, false],
+  ])('%s', async (_, over, warns) => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    routes[`GET /doctors/d1/availability`] = [ok<Data<'/doctors/{doctorId}/availability'>>([{ ...slot, clinic_location_id: null }])];
+    await view({ status: 'CONFIRMED', allowed_actions: ['reschedule'], ...over });
+    await press('Move appointment');
+    fireEvent.click(await screen.findByRole('button', { name: /^\d{1,2}:\d{2}/ }));
+    await press('Hold this time');
+    await screen.findByRole('heading', { name: 'Check the new time' });
+    expect(page().includes(WARNING)).toBe(warns);
+  });
+});

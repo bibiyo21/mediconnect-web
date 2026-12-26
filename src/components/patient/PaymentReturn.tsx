@@ -10,10 +10,10 @@ import { useEffect, useState } from 'react';
 import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState } from '@/components/ui';
 import { ApiError, get, isNotFound } from '@/lib/api';
-import { endedText, formatFee, formatWhen, statusLabel, type AppointmentDetail, type Payment } from '@/lib/appointments';
+import { endedText, formatFee, formatWhen, statusLabel, UNDER_REVIEW, type AppointmentDetail, type Payment } from '@/lib/appointments';
 import { signInHref } from '@/lib/next';
 import { useSession } from '@/lib/session';
-import { outcomeText, UNDER_REVIEW } from './PaymentPanel';
+import { outcomeText } from './PaymentPanel';
 import { useAccountData } from './useAccountData';
 import { WaitingNotice, WaivedNotice } from './VisitMoney';
 
@@ -125,7 +125,7 @@ function Found({ payment, appointment: a }: { payment: Payment; appointment: App
       {ended ? <p>{ended}</p> : null}
       {a ? <><WaitingNotice visit={a} /><WaivedNotice visit={a} /></> : null}
       <p className="muted">Visit: {statusLabel(visit)}</p>
-      {payment.can_start_payment ? <p>You can start a new payment from this visit, while the time is still reserved.</p> : null}
+      {payment.can_start_payment && !a?.pay_blocked_reason ? <p>You can start a new payment from this visit, while the time is still reserved.</p> : null}
       <Link href={`/account/appointments/${payment.payable_id}`}>Open this visit{when ? <span className="sr-only">: {when}</span> : null}</Link>
     </div>
   );

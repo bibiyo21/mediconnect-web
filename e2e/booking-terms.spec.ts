@@ -21,7 +21,7 @@ const terms = (over: Partial<Schema<'HoldTermsResource'>> = {}): Schema<'HoldTer
   cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: startsAt }, ...over,
 });
 
-async function mockApi(page: Page, options: { changed?: boolean; visit?: Partial<Data<'/appointments/{id}'>>; holdGate?: Promise<void>; terms?: Partial<Schema<'HoldTermsResource'>>; payment?: Data<'/appointments/{id}/payment'> } = {}) {
+async function mockApi(page: Page, options: { changed?: boolean; lateTerms?: boolean; visit?: Partial<Data<'/appointments/{id}'>>; holdGate?: Promise<void>; terms?: Partial<Schema<'HoldTermsResource'>>; payment?: Data<'/appointments/{id}/payment'> } = {}) {
   const state = { bodies: [] as unknown[], holds: [] as unknown[], reads: 0 };
   await page.context().addCookies([{ name: 'XSRF-TOKEN', value: 'e2e-csrf-token', domain: 'localhost', path: '/' }]);
   await page.route(/\/sanctum\/csrf-cookie$/, (route) => route.fulfill({ status: 204, headers }));
@@ -47,10 +47,13 @@ async function mockApi(page: Page, options: { changed?: boolean; visit?: Partial
         await options.holdGate;
         return ok<Data<'/availability/holds', 'post'>>({ reservation_id: 'r1', slot_id: SLOT, starts_at: startsAt, ends_at: slot.ends_at, expires_at: new Date(Date.now() + 600_000).toISOString() }, 201);
       case 'GET /availability/holds/r1/terms':
+        // No terms at first: the clinic set its rules after the time was held.
+        if (options.lateTerms && state.reads++ === 0) return fail(404, 'NOT_FOUND');
         return ok<Schema<'HoldTermsResource'>>(options.changed && state.reads++ > 0 ? terms({ terms_hash: 'hash-2', consultation_fee: php(120000), total_due: php(120000) }) : terms(options.terms));
       case 'POST /appointments':
         state.bodies.push(request.postDataJSON());
         if (options.changed && state.bodies.length === 1) return fail(409, 'INVALID_STATE_TRANSITION', 'terms_changed');
+        if (options.lateTerms && state.bodies.length === 1) return fail(409, 'INVALID_STATE_TRANSITION', 'update_required');
         return ok<Data<'/appointments', 'post'>>(anAppointment({ status: 'PENDING_PAYMENT', hold_expires_at: new Date(Date.now() + 600_000).toISOString(), due_at_clinic: php(90000), paid_online: php(0), due_online: php(10000) }), 201);
       case `GET /appointments/${VISIT}`:
         return ok<Data<'/appointments/{id}'>>(anAppointment(options.visit));
@@ -191,9 +194,9 @@ test('an unpaid visit whose clinic approves by hand, with and without payment on
   await expect(page.getByText('To send your request to the clinic, pay ₱100.00.', { exact: false })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('After you pay, the clinic must still approve your request.', { exact: false })).toBeVisible();
   await checkPage(page);
-  await mockApi(page, { visit: unpaidByHand });
+  await mockApi(page, { visit: { ...unpaidByHand, pay_blocked_reason: 'approval_time_passed' } });
   await page.reload();
-  await expect(page.getByText('This visit can no longer be paid for here.', { exact: false })).toHaveCount(2, { timeout: 15_000 });
+  await expect(page.getByText('It is too late for the clinic to answer before this visit, so it can no longer be paid for. Book another time.')).toHaveCount(1, { timeout: 15_000 });
   await expect(page.getByLabel('Payment method')).toHaveCount(0);
   await checkPage(page);
 });
@@ -243,5 +246,26 @@ test('a completed visit with a waived fee says only that it was waived', async (
   await page.goto(`/account/appointments/${VISIT}`);
   await expect(page.getByText('The clinic waived the reservation fee.', { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('You pay at the clinic', { exact: false })).toHaveCount(0);
+  await checkPage(page);
+});
+
+test('update_required: the new terms are shown and nothing is booked until the person chooses', async ({ page }) => {
+  const api = await mockApi(page, { lateTerms: true });
+  await page.goto(`/book/${DOCTOR}?slot=${SLOT}`);
+  await page.getByRole('button', { name: 'Hold this time' }).click();
+  await page.getByRole('button', { name: 'Reserve this time' }).click();
+  await expect(page.getByText('The price or rules changed, so nothing was booked. Check the changes, then try again.')).toBeVisible();
+  await expect(page.getByRole('radio', { name: /Pay everything online/ })).toBeVisible();
+  expect(api.bodies).toHaveLength(1);
+  await checkPage(page);
+});
+
+test('payments recorded at the clinic on a completed visit', async ({ page }) => {
+  const desk = (id: string, amount_collected: number, method: 'CASH' | 'BANK_TRANSFER') => ({ id, amount_collected, currency: 'PHP', method, recorded_at: startsAt });
+  await mockApi(page, { visit: { status: 'COMPLETED', paid_at_clinic: php(30000), due_at_clinic: php(70000), desk_payments: [desk('d1', 20000, 'CASH'), desk('d2', 10000, 'BANK_TRANSFER')] } });
+  await page.goto(`/account/appointments/${VISIT}`);
+  await expect(page.getByText('Still to pay at the clinic')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('list', { name: 'Payments the clinic recorded' }).getByRole('listitem')).toHaveCount(2);
+  await expect(page.getByText('This is not an official receipt.', { exact: false })).toBeVisible();
   await checkPage(page);
 });

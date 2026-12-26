@@ -14,7 +14,7 @@ import { SlotPicker } from '@/components/patient/SlotPicker';
 import { MoneyLines, UnpaidNotice, WaitingNotice } from '@/components/patient/VisitMoney';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, del, get, post, userMessage } from '@/lib/api';
-import { formatFee, formatWhen, HOLD_ENDED, inDoubt, paysAtClinic, STATUS_LABELS, UNKNOWN_HOLD, useHoldRequest, useIdempotencyKey, type Appointment, type Dependent, type Hold } from '@/lib/appointments';
+import { formatFee, formatWhen, HOLD_ENDED, inDoubt, payBlockedText, paysAtClinic, STATUS_LABELS, UNKNOWN_HOLD, useHoldRequest, useIdempotencyKey, type Appointment, type Dependent, type Hold, type PayBlocked } from '@/lib/appointments';
 import { COVERAGE_PENDING, NOT_ON_REGISTER } from '@/lib/hmo';
 import { NEXT_OPEN_DAYS, nextOpenWindow, openSlots, type AvailabilitySlot } from '@/lib/availability';
 import { signInHref, withNext } from '@/lib/next';
@@ -57,8 +57,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   const [booked, setBooked] = useState<Appointment | null>(null);
   // The accepted terms say that the clinic approves after the online payment. The booking's own answer does not.
   const [thenApproval, setThenApproval] = useState(false);
-  // Whether the server offers payment for the booking. Unknown until the detail answers; the link waits for a yes.
-  const [payable, setPayable] = useState<boolean | null>(null);
+  // Whether the server offers payment for the booking, and why not. Unknown until the detail answers; the link waits for a yes.
+  const [offer, setOffer] = useState<{ pay: boolean; reason?: PayBlocked } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // An unanswered booking: it must be settled before the time can be called released.
@@ -78,7 +78,8 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
   // What changed since the patient last saw the terms; null: nothing to tell. 'unread': refused, and the new terms are not read yet.
   const [changes, setChanges] = useState<string[] | 'unread' | null>(null);
   // The terms of a refused booking, kept until new ones of the same payer are read and compared with them.
-  const refused = useRef<Terms | null>(null);
+  // 'none': it was refused (update_required) because none had been read.
+  const refused = useRef<Terms | 'none' | null>(null);
   // Only the latest reading of the terms counts.
   const termsTurn = useRef(0);
   const signedIn = status === 'signedIn';
@@ -118,10 +119,10 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
     if (!bookedId) return;
     let live = true;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPayable(null);
+    setOffer(null);
     get('/appointments/{id}', { params: { id: bookedId } })
-      .then((detail) => { if (live) setPayable(detail.allowed_actions.includes('pay')); })
-      .catch(() => { if (live) setPayable(false); });
+      .then((detail) => { if (live) setOffer({ pay: detail.allowed_actions.includes('pay'), reason: detail.pay_blocked_reason }); })
+      .catch(() => { if (live) setOffer({ pay: false }); });
     return () => { live = false; };
   }, [bookedId]);
 
@@ -176,7 +177,12 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
       if (mine !== termsTurn.current) return undefined;
       setTerms({ payer: who, data });
       const before = refused.current;
-      if (before && (!data || data.payer_type === before.payer_type)) {
+      if (before === 'none') {
+        refused.current = null;
+        setChanges(data ? [] : null);
+        // Still no terms: only now is this page out of date.
+        if (!data) setMessage(OUT_OF_DATE);
+      } else if (before && (!data || data.payer_type === before.payer_type)) {
         refused.current = null;
         setChanges(data ? termsChanges(before, data, held.slot.timezone) : []);
       }
@@ -238,8 +244,12 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
       bookKey.settle(error);
       if (error instanceof ApiError && error.status === 401) void refresh();
       if (error instanceof ApiError && error.reasonCode === 'update_required') {
+        // Nothing was booked. The clinic may have got rules of its own since this time was held: read them before saying anything.
         setBookUnknown(false);
-        setMessage(OUT_OF_DATE);
+        setChoice('');
+        refused.current = 'none';
+        setChanges('unread');
+        await loadTerms(held, payer);
       } else if (error instanceof ApiError && error.reasonCode === 'terms_changed' && current) {
         // Nothing was booked. Read them again and ask again; the next press is a new request.
         setBookUnknown(false);
@@ -314,7 +324,7 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
       <section className="detail-section wrap" aria-labelledby="result">
         <h2 id="result" ref={stepHeading} tabIndex={-1}>{confirmed ? 'Appointment confirmed' : STATUS_LABELS[booked.status]}</h2>
         {message ? <Notice>{message}</Notice> : null}
-        {unpaid ? <UnpaidNotice visit={booked} role="status" thenApproval={thenApproval} /> : null}
+        {unpaid ? <UnpaidNotice visit={booked} role="status" thenApproval={thenApproval} blocked={offer?.reason} /> : null}
         <dl className="facts">
           <dt>Reference</dt><dd>{booked.reference_code}</dd>
           <dt>Status</dt><dd>{STATUS_LABELS[booked.status]}</dd>
@@ -328,11 +338,11 @@ function Booking({ doctorId, doctorName, services, locations, initialSlot }: Pro
         {confirmed && paysAtClinic(booked) ? <p className="notice" role="note">You pay at the clinic. You do not pay anything online.</p> : null}
         {booked.payer_type === 'HMO' ? <p className="notice notice--warning" role="status">{COVERAGE_PENDING}</p> : null}
         <p>
-          {unpaid && payable === true
+          {unpaid && offer?.pay
             ? <Link className="button" href={`/account/appointments/${booked.id}`}>Go to payment</Link>
             : <Link href={`/account/appointments/${booked.id}`}>View this appointment</Link>}
         </p>
-        {unpaid && payable === false ? <p role="status">Online payment is not available right now. Your appointment is not confirmed. Try again later, or contact the clinic.</p> : null}
+        {unpaid && offer && !offer.pay && payBlockedText(offer.reason) ? <p role="status">{payBlockedText(offer.reason)}</p> : null}
       </section>
     );
   }

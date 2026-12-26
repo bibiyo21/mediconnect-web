@@ -1,7 +1,7 @@
 'use client';
 
 /** Money and the clinic's answer, on every screen of a visit. The server's figures and deadline only. */
-import { moneyLines, unpaidMessage, waitingNote, waivedNote, type Appointment } from '@/lib/appointments';
+import { moneyLines, unpaidMessage, waitingNote, waivedNote, type Appointment, type PayBlocked } from '@/lib/appointments';
 import { useNow } from '@/lib/useNow';
 
 /** Extra rows of a `dl.facts`. */
@@ -21,8 +21,8 @@ export function WaivedNotice({ visit }: { visit: Appointment }) {
   return note ? <p className="notice" role="note">{note}</p> : null;
 }
 
-/** `thenApproval`: the clinic approves by hand after the payment. `payGone`: and payment is no longer offered. */
-export function UnpaidNotice({ visit, role, thenApproval, payGone }: { visit: Pick<Appointment, 'hold_expires_at' | 'timezone'>; role: 'note' | 'status'; thenApproval?: boolean; payGone?: boolean }) {
+/** `thenApproval`: the clinic approves by hand after the payment. `blocked`: why the server offers no payment. */
+export function UnpaidNotice({ visit, role, thenApproval, blocked }: { visit: Pick<Appointment, 'hold_expires_at' | 'timezone'>; role: 'note' | 'status'; thenApproval?: boolean; blocked?: PayBlocked }) {
   const now = useNow([visit.hold_expires_at]);
-  return <p className="notice notice--warning" role={role}>{unpaidMessage(visit.hold_expires_at, visit.timezone, now, thenApproval, payGone)}</p>;
+  return <p className="notice notice--warning" role={role}>{unpaidMessage(visit.hold_expires_at, visit.timezone, now, thenApproval, blocked)}</p>;
 }

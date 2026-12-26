@@ -43,18 +43,37 @@ export const formatDate = (iso: string, timeZone = 'Asia/Manila') => inZone(iso,
 /** "Tue, Nov 24, 2026, 9:00 AM (Philippine time)". */
 export const formatWhen = (iso: string, timeZone = 'Asia/Manila') => `${formatDate(iso, timeZone)}, ${formatTime(iso, timeZone)} (${zoneName(timeZone)})`;
 
-/** Payment is no longer offered while the time is still reserved, at a clinic that approves by hand. */
-export const PAY_GONE_BY_HAND = 'This visit can no longer be paid for here. The clinic may not have enough time left to answer before it. Book another time, or contact the clinic.';
+export type PayBlocked = NonNullable<AppointmentDetail['pay_blocked_reason']>;
 
-/** What an unpaid booking really is. Shown after booking and on the appointment page. Never promise that paying will work: no real provider is live yet (D-05). */
-export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, now: Date = serverNow(), thenApproval = false, payGone = false): string {
+export const TOO_LATE = 'It is too late for the clinic to answer before this visit, so it can no longer be paid for. Book another time.';
+export const PAY_UNAVAILABLE = 'Online payment is not available right now. Your appointment is not confirmed. Try again later, or contact the clinic.';
+export const UNDER_REVIEW = 'We received a payment that does not match the amount. Our finance team is checking it. Do not pay again.';
+const NOT_THE_PAYER = 'Only the patient, or the person who manages their care here, can pay for this visit.';
+
+/**
+ * Why an unpaid visit cannot be paid online, from the server's `pay_blocked_reason`. Null for an ended reservation: the
+ * unpaid notice says that. No reason (an older server) and `not_awaiting_payment` get the general text.
+ */
+export function payBlockedText(reason: PayBlocked | undefined): string | null {
+  if (reason === 'hold_expired') return null;
+  if (reason === 'approval_time_passed') return TOO_LATE;
+  if (reason === 'not_the_payer') return NOT_THE_PAYER;
+  return reason === 'payment_under_review' ? UNDER_REVIEW : PAY_UNAVAILABLE;
+}
+
+/**
+ * What an unpaid booking really is. Shown after booking and on the appointment page. Never promise that paying will work: no real provider is live yet (D-05).
+ * `blocked`: the server says why it cannot be paid. That is said next to this text, so nothing here tells how to pay.
+ */
+export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, now: Date = serverNow(), thenApproval = false, blocked?: PayBlocked): string {
   const base = 'You do not have a visit yet: this is not confirmed until your payment is.';
-  const next = 'If you cannot pay online, contact the clinic.';
-  if (!holdExpiresAt) return `${base} ${next}`;
-  if (payGone && Date.parse(holdExpiresAt) > now.getTime()) return PAY_GONE_BY_HAND;
+  const told = !!blocked && blocked !== 'not_awaiting_payment';
+  const next = told ? '' : ' If you cannot pay online, contact the clinic.';
+  // While finance checks a payment, nobody is told to book again.
+  if (!holdExpiresAt || blocked === 'payment_under_review') return `${base}${next}`;
   const at = formatWhen(holdExpiresAt, timeZone);
-  return Date.parse(holdExpiresAt) > now.getTime()
-    ? `${base} The time is reserved until ${at}, then it is released. ${next}${thenApproval ? ' After you pay, the clinic must still approve your request.' : ''}`
+  return blocked !== 'hold_expired' && Date.parse(holdExpiresAt) > now.getTime()
+    ? `${base} The time is reserved until ${at}, then it is released.${next}${thenApproval && !told ? ' After you pay, the clinic must still approve your request.' : ''}`
     : `${base} The reservation ended at ${at}, so the time is being released. Book again, or contact the clinic.`;
 }
 
@@ -68,7 +87,7 @@ export function freeCancelAfterAccept(until: string, timeZone?: string, now: Dat
 
 export type CancellationPreview = NonNullable<AppointmentDetail['cancellation_preview']>;
 
-type Money = Pick<Appointment, 'due_at_clinic' | 'paid_online' | 'due_online'>;
+type Money = Pick<Appointment, 'due_at_clinic' | 'paid_online' | 'due_online' | 'paid_at_clinic'>;
 
 /**
  * The money lines of a visit, from the server's figures only. An amount that is not sent, or is null (not this caller's to
@@ -79,8 +98,9 @@ export function moneyLines(a: Money & Pick<Appointment, 'status'>): [string, str
   const off = a.status === 'CANCELLED' || a.status === 'EXPIRED' || a.status === 'NO_SHOW';
   if (a.paid_online && a.paid_online.amount > 0) lines.push([off ? 'Paid online, not returned so far' : 'Paid online', formatFee(a.paid_online)]);
   if (a.due_online && a.due_online.amount > 0) lines.push(['Still to pay online', formatFee(a.due_online)]);
-  // No desk payment is recorded yet, so a completed visit cannot be said to owe it.
-  if (a.due_at_clinic && a.due_at_clinic.amount > 0) lines.push([a.status === 'COMPLETED' ? 'Amount to pay at the clinic' : 'To pay at the clinic', formatFee(a.due_at_clinic)]);
+  if (a.paid_at_clinic && a.paid_at_clinic.amount > 0) lines.push(['Paid at the clinic', formatFee(a.paid_at_clinic)]);
+  // What is left, as the server counts it: the clinic's records are already taken off.
+  if (a.due_at_clinic && a.due_at_clinic.amount > 0) lines.push([a.status === 'COMPLETED' ? 'Still to pay at the clinic' : 'To pay at the clinic', formatFee(a.due_at_clinic)]);
   return lines;
 }
 

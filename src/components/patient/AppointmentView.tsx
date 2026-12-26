@@ -61,6 +61,7 @@ export function AppointmentView({ id }: { id: string }) {
   // While the outcome is unknown the reason is locked, so a retry is the same request.
   const [unknown, setUnknown] = useState(false);
   const form = useFocusFirstError(errors);
+  const readAgain = useRef(false);
   const key = useIdempotencyKey();
   const heading = useRef<HTMLHeadingElement>(null);
 
@@ -78,6 +79,15 @@ export function AppointmentView({ id }: { id: string }) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
+
+  // The server says the visit no longer waits for this payment, yet reads as unpaid: read it once more.
+  const unexplained = typeof data === 'object' && 'status' in data && data.pay_blocked_reason === 'not_awaiting_payment';
+  useEffect(() => {
+    if (!unexplained || readAgain.current) return;
+    readAgain.current = true;
+    // A failed second read keeps what is on screen.
+    get('/appointments/{id}', { params: { id } }).then((fresh) => setData(fresh as AppointmentDetail), () => {});
+  }, [unexplained, id]);
 
   /** Reads the appointment again for the confirmation, so the outcome shown is today's. */
   const readOutcome = async () => {
@@ -183,11 +193,13 @@ export function AppointmentView({ id }: { id: string }) {
       {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
       {a.status === 'PENDING_PAYMENT' ? (
         <UnpaidNotice visit={a} role="note" thenApproval={a.approval_mode === 'MANUAL'}
-          // Not while a payment is being checked: "book another time" could mean paying twice.
-          payGone={a.approval_mode === 'MANUAL' && !a.allowed_actions.includes('pay') && !payment?.under_review} />
+          blocked={payment?.under_review ? 'payment_under_review' : a.pay_blocked_reason} />
       ) : null}
       <WaitingNotice visit={a} />
-      {ended ? <p className="notice notice--warning" role="note">{ended} <Link href={`/book/${a.doctor.id}`}>Book another time</Link></p> : null}
+      {ended ? (
+        // Not while finance checks a payment: booking again could mean paying twice.
+        <p className="notice notice--warning" role="note">{ended}{payment?.under_review ? null : <> <Link href={`/book/${a.doctor.id}`}>Book another time</Link></>}</p>
+      ) : null}
       <WaivedNotice visit={a} />
       {a.needs_rescheduling ? <p className="notice notice--warning" role="note">The clinic changed its schedule and this appointment needs a new time. {a.reschedule_proposal ? 'See the proposed time below.' : a.allowed_actions.includes('reschedule') ? 'Move it below, or contact the clinic.' : 'Contact the clinic.'}</p> : null}
       {a.reschedule_proposal && !moving && !asking ? (
@@ -222,6 +234,7 @@ export function AppointmentView({ id }: { id: string }) {
       {a.coverage ? <CoveragePanel key={`${a.coverage.id}:${a.starts_at}`} appointment={a} coverage={a.coverage} onChanged={load} /> : null}
 
       {a.clinic_payment ? <ClinicPaymentLine payment={a.clinic_payment} timezone={a.timezone} /> : null}
+      {a.desk_payments?.length ? <DeskPayments payments={a.desk_payments} timezone={a.timezone} /> : null}
 
       {a.payer_type === 'SELF_PAY' && a.fee.amount > 0 ? <PaymentPanel appointment={a} onChanged={load} onRead={setPayment} /> : null}
 
@@ -282,5 +295,19 @@ function ClinicPaymentLine({ payment, timezone }: { payment: NonNullable<Appoint
         : `The clinic recorded on ${on} that you paid ${formatFee({ amount: payment.amount_collected, currency: payment.currency })}.`}{' '}
       Not right? Contact the clinic or support. This is not an official receipt.
     </p>
+  );
+}
+
+const DESK_METHODS = { CASH: 'Cash', CARD: 'Card', BANK_TRANSFER: 'Bank transfer', OTHER: 'Other' };
+
+/** The part-payments the clinic recorded for a self-pay visit. Its statement, not a receipt. */
+function DeskPayments({ payments, timezone }: { payments: NonNullable<AppointmentDetail['desk_payments']>; timezone: string }) {
+  return (
+    <div className="notice" role="note">
+      <ul aria-label="Payments the clinic recorded">
+        {payments.map((p) => <li key={p.id}>{formatDate(p.recorded_at, timezone)} · {DESK_METHODS[p.method ?? 'OTHER']} · {formatFee({ amount: p.amount_collected, currency: p.currency })}</li>)}
+      </ul>
+      <p>The clinic recorded these payments. If something is wrong, contact the clinic. This is not an official receipt.</p>
+    </div>
   );
 }

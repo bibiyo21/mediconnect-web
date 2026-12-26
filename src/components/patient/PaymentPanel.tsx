@@ -8,7 +8,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, get, isNotFound, post, userMessage } from '@/lib/api';
-import { endedText, formatFee, formatWhen, inDoubt, PAY_GONE_BY_HAND, paysAtClinic, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
+import { endedText, formatFee, formatWhen, inDoubt, PAY_UNAVAILABLE, payBlockedText, paysAtClinic, TOO_LATE, UNDER_REVIEW, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 import { useNow } from '@/lib/useNow';
 
@@ -23,12 +23,10 @@ const POLL_MS = 12_000;
 const POLL_LIMIT = 50;
 
 const UNKNOWN = 'We do not know whether the payment was started. Press "Try again"; it will not charge you twice.';
-export const UNDER_REVIEW = 'We received a payment that does not match the amount. Our finance team is checking it. Do not pay again.';
-const TOO_LATE = 'It is too late for the clinic to answer before this visit, so it can no longer be paid for. Book another time.';
+export { UNDER_REVIEW };
 const CANCEL_UNKNOWN = 'We do not know whether the payment was cancelled. Check its status before paying again.';
 const GIVEN_UP = 'If money for the payment you cancelled still arrives, it is returned in full.';
 const CANCEL_PENDING = 'You asked to cancel this payment, so money paid for it may be returned. To go on with it, press "Continue with this payment" first.';
-const UNAVAILABLE = 'Online payment is not available right now. Your appointment is not confirmed. Try again later, or contact the clinic.';
 
 /** Allow list: only https is followed. No wallet app scheme is known until a provider is chosen (D-05). */
 function safeLink(next: Payment['next_action']): string | null {
@@ -198,7 +196,7 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
       key.settle(error);
       if (error instanceof ApiError && error.status === 401) void refresh();
       if (error instanceof ApiError && error.code === 'DEPENDENCY_UNAVAILABLE') {
-        setMessage(UNAVAILABLE);
+        setMessage(PAY_UNAVAILABLE);
       } else if (error instanceof ApiError && error.code === 'INVALID_STATE_TRANSITION') {
         setUnknown(false);
         setMessage(
@@ -262,8 +260,10 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
 
   const unpaid = a.status === 'PENDING_PAYMENT';
   const now = useNow([a.hold_expires_at]);
+  // Why the server offers no payment for this unpaid visit. A reason comes from the visit, so it needs no payment read.
+  const reason = unpaid && !canPay && a.pay_blocked_reason !== 'not_awaiting_payment' ? a.pay_blocked_reason : undefined;
   // Nothing to say: no payment was ever started and none can be started now.
-  if (payment === 'hidden' || (payment === 'none' && !unpaid && a.status !== 'EXPIRED')) return null;
+  if ((payment === 'hidden' && !reason) || (payment === 'none' && !unpaid && a.status !== 'EXPIRED')) return null;
   // To be paid at the clinic: no reserved time ran out unpaid. A payment that does exist is still shown.
   if (paysAtClinic(a) && (payment === 'none' || payment === 'loading')) return null;
   if (!unpaid && a.status !== 'EXPIRED' && (payment === 'loading' || payment === 'error')) {
@@ -273,22 +273,25 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
   }
 
   const current = typeof payment === 'object' ? payment : null;
-  const tooLate = message === TOO_LATE;
+  // The server's "hold expired" counts even where this device's clock says otherwise.
+  const ended = reason === 'hold_expired' || holdEnded(a.hold_expires_at, now);
+  const reviewing = !!current?.under_review || reason === 'payment_under_review';
+  // Never "book another time" while finance checks a payment.
+  const tooLate = !reviewing && (message === TOO_LATE || (reason === 'approval_time_passed' && !ended));
   const unsure = open && !!current?.cancel_requested;
   const link = current && !unsure && unpaid && canPay && !tooLate ? safeLink(current.next_action) : null;
   // The server gave a link we will not follow: asking again returns the same one.
   const refused = !unsure && canPay && !tooLate && !link && unpaid && !!current?.next_action?.url && current.next_action.type !== 'NONE';
-  const reviewing = !!current?.under_review;
   // Whether a new payment can follow this one is the server's answer (can_start_payment), never worked out from its status.
-  const canStart = !tooLate && !reviewing && canPay && unpaid && !holdEnded(a.hold_expires_at, now) && (payment === 'none' || current?.can_start_payment === true);
-  // No payment is open and the server does not offer one: say so plainly, with no payment control.
-  const unavailable = !tooLate && !reviewing && unpaid && !canPay && !open && (payment === 'none' || current !== null) && !holdEnded(a.hold_expires_at, now);
+  const canStart = !tooLate && !reviewing && canPay && unpaid && !ended && (payment === 'none' || current?.can_start_payment === true);
   // No money is kept for the visit: no payment, or one that ended without it or whose money is going back.
   const noMoney = current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status) || goingBack(current);
-  // At a clinic that approves by hand, payment withdrawn while the time is still reserved does not come back.
-  const byHand = a.approval_mode === 'MANUAL' && a.hold_expires_at !== null && noMoney;
+  // The one sentence about why it cannot be paid. Without a reason, the general text where no payment is open.
+  const why = reviewing ? null
+    : reason ? (ended ? null : payBlockedText(reason))
+      : unpaid && !canPay && !tooLate && !ended && !open && (payment === 'none' || current !== null) ? PAY_UNAVAILABLE : null;
   // A request the clinic never answered, or that was paid too late, says so itself: no reserved time ran out.
-  const bookAgain = !endedText(a) && (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at, now))) && noMoney;
+  const bookAgain = !reviewing && !endedText(a) && (a.status === 'EXPIRED' || (unpaid && ended)) && noMoney;
 
   return (
     <section className="booking" aria-labelledby="payment-heading">
@@ -304,7 +307,7 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
       {current && !reviewing ? <p role="status">{outcomeText(current, a.status)}</p> : null}
       {reviewing ? <p role="status">{UNDER_REVIEW}</p> : null}
       {current && !open && current.id === gaveUp && !moneyRefund(current) ? <p role="status">{GIVEN_UP}</p> : null}
-      {unavailable ? <p role="status">{byHand ? PAY_GONE_BY_HAND : UNAVAILABLE}</p> : null}
+      {why && why !== message ? <p role="status">{why}</p> : null}
       {current && open ? (
         <>
           {link ? (
@@ -315,7 +318,7 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
           ) : null}
           {unsure ? <p role="status">{CANCEL_PENDING}</p> : null}
           {refused ? <p>We cannot open this payment link here. Contact the clinic.</p> : null}
-          {unpaid && !canPay ? <p>We cannot offer a payment page for this appointment right now. Contact the clinic.</p> : null}
+          {unpaid && !canPay && !why && !reviewing ? <p>We cannot offer a payment page for this appointment right now. Contact the clinic.</p> : null}
           {!unpaid ? <p>This appointment is no longer waiting for payment. Do not pay on the provider&apos;s page. If you already paid, contact the clinic.</p> : null}
           {stopped ? <p role="status">We stopped checking automatically. Press &quot;Check payment status&quot;.</p> : null}
           {checkFailed ? <p role="status" className="muted">We could not check the payment just now.</p> : null}
@@ -326,7 +329,7 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
           </div>
           {confirmingCancel ? (
             <div role="group" aria-labelledby="cancel-payment">
-              <p id="cancel-payment">Cancel this payment? Do this only if you have not paid. Your booking stays as it is, and you can pay another way while the time is still reserved.</p>
+              <p id="cancel-payment">Cancel this payment? Do this only if you have not paid. Your booking stays as it is{tooLate || reason ? '.' : ', and you can pay another way while the time is still reserved.'}</p>
               <div className="actions">
                 <Button loading={busy} onClick={() => void cancel(current.id)} autoFocus>{busy ? 'Cancelling…' : 'Yes, cancel the payment'}</Button>
                 <Button variant="secondary" disabled={busy} onClick={() => { setConfirmingCancel(false); heading.current?.focus(); }}>Keep it</Button>

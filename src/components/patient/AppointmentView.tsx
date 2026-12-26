@@ -3,6 +3,7 @@
 import type { components } from '@mediconnect/api-types';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { LinkPending } from '@/components/LinkPending';
 import { CoveragePanel } from '@/components/patient/CoveragePanel';
 import { MoveAppointment } from '@/components/patient/MoveAppointment';
 import { PaymentPanel } from '@/components/patient/PaymentPanel';
@@ -10,7 +11,7 @@ import { RescheduleProposal } from '@/components/patient/RescheduleProposal';
 import { MoneyLines, UnpaidNotice, WaitingNotice, WaivedNotice } from '@/components/patient/VisitMoney';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, isNotFound, post, userMessage } from '@/lib/api';
-import { cancellationOutcome, endedText, formatDate, formatFee, formatWhen, inDoubt, returnsByItself, statusLabel, useIdempotencyKey, type AppointmentDetail, type CancellationPreview, type Payment } from '@/lib/appointments';
+import { cancellationOutcome, DESK_METHODS, endedText, formatDate, formatFee, formatWhen, inDoubt, noAcknowledgement, returnsByItself, somethingPaid, statusLabel, useIdempotencyKey, type AppointmentDetail, type CancellationPreview, type Payment } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
 type Reason = components['schemas']['CancelAppointmentRequest']['reason'];
@@ -234,9 +235,14 @@ export function AppointmentView({ id }: { id: string }) {
       {a.coverage ? <CoveragePanel key={`${a.coverage.id}:${a.starts_at}`} appointment={a} coverage={a.coverage} onChanged={load} /> : null}
 
       {a.clinic_payment ? <ClinicPaymentLine payment={a.clinic_payment} timezone={a.timezone} /> : null}
-      {a.desk_payments?.length ? <DeskPayments payments={a.desk_payments} timezone={a.timezone} /> : null}
+      {a.lawful_discount ? <LawfulDiscountLine discount={a.lawful_discount} timezone={a.timezone} /> : null}
+      <DeskRecords payments={a.desk_payments ?? []} refunds={a.desk_refunds?.filter((r) => r.status === 'APPROVED') ?? []} timezone={a.timezone} />
 
       {a.payer_type === 'SELF_PAY' && a.fee.amount > 0 ? <PaymentPanel appointment={a} onChanged={load} onRead={setPayment} /> : null}
+
+      {somethingPaid(a, payment) && !noAcknowledgement.has(a.id) ? (
+        <p><Link className="button button--secondary" href={`/account/appointments/${a.id}/acknowledgement`}>Payment acknowledgement<LinkPending /></Link></p>
+      ) : null}
 
       {a.allowed_actions.includes('reschedule') && !asking && !confirming ? (
         moving ? (
@@ -298,15 +304,33 @@ function ClinicPaymentLine({ payment, timezone }: { payment: NonNullable<Appoint
   );
 }
 
-const DESK_METHODS = { CASH: 'Cash', CARD: 'Card', BANK_TRANSFER: 'Bank transfer', OTHER: 'Other' };
+const DISCOUNTS = { SENIOR_CITIZEN: 'Senior citizen discount', PWD: 'PWD discount' };
 
-/** The part-payments the clinic recorded for a self-pay visit. Its statement, not a receipt. */
-function DeskPayments({ payments, timezone }: { payments: NonNullable<AppointmentDetail['desk_payments']>; timezone: string }) {
+/** The kind of discount tells age or disability, so it is said on this page only (booking-fees-wording-5). */
+function LawfulDiscountLine({ discount, timezone }: { discount: NonNullable<AppointmentDetail['lawful_discount']>; timezone: string }) {
+  return <p className="notice" role="note">{formatDate(discount.recorded_at, timezone)} · {DISCOUNTS[discount.kind]} · {formatFee(discount)}</p>;
+}
+
+type DeskRecordsProps = { payments: NonNullable<AppointmentDetail['desk_payments']>; refunds: NonNullable<AppointmentDetail['desk_refunds']>; timezone: string };
+
+/** The part-payments the clinic recorded for a self-pay visit and what it gave back of them. Its statement, not a receipt. */
+function DeskRecords({ payments, refunds, timezone }: DeskRecordsProps) {
+  if (!payments.length && !refunds.length) return null;
   return (
     <div className="notice" role="note">
-      <ul aria-label="Payments the clinic recorded">
-        {payments.map((p) => <li key={p.id}>{formatDate(p.recorded_at, timezone)} · {DESK_METHODS[p.method ?? 'OTHER']} · {formatFee({ amount: p.amount_collected, currency: p.currency })}</li>)}
-      </ul>
+      {payments.length ? (
+        <ul aria-label="Payments the clinic recorded">
+          {payments.map((p) => <li key={p.id}>{formatDate(p.recorded_at, timezone)} · {DESK_METHODS[p.method ?? 'OTHER']} · {formatFee({ amount: p.amount_collected, currency: p.currency })}</li>)}
+        </ul>
+      ) : null}
+      {refunds.length ? (
+        <>
+          <p id="given-back">Given back at the clinic</p>
+          <ul aria-labelledby="given-back">
+            {refunds.map((r) => <li key={r.id}>{formatDate(r.decided_at ?? r.requested_at, timezone)} · {DESK_METHODS[r.method]} · {formatFee(r)}</li>)}
+          </ul>
+        </>
+      ) : null}
       <p>The clinic recorded these payments. If something is wrong, contact the clinic. This is not an official receipt.</p>
     </div>
   );

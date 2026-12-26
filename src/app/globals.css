@@ -145,3 +145,10 @@ div.notice, p.notice--warning { padding: var(--space-3); border-radius: var(--ra
 .choices legend { font-weight: var(--font-weight-label); padding: 0; }
 .directory-filters .field { flex: 1 1 200px; }
 .directory-filters .field > label { flex: 0 0 auto; }
+
+/* Printing (the payment acknowledgement): the page's words only, in the light colours, without menus or buttons. */
+@media print {
+  :root { color-scheme: light; }
+  body, main * { color: CanvasText; background: transparent; }
+  .site-header, .site-footer, .account-bar, .no-print, .button { display: none; }
+}

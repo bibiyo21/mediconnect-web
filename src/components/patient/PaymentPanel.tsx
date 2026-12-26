@@ -8,13 +8,13 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, get, isNotFound, post, userMessage } from '@/lib/api';
-import { endedText, formatFee, formatWhen, inDoubt, PAY_UNAVAILABLE, payBlockedText, paysAtClinic, TOO_LATE, UNDER_REVIEW, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
+import { endedText, formatFee, formatWhen, inDoubt, PAY_UNAVAILABLE, payBlockedText, paysAtClinic, TOO_LATE, UNDER_REVIEW, useIdempotencyKey, type AppointmentDetail, type Payment, PAYMENT_METHODS } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 import { useNow } from '@/lib/useNow';
 
 type Method = Payment['method'];
 
-const METHODS: Record<Method, string> = { GCASH: 'GCash', MAYA: 'Maya', CARD_VISA: 'Visa card', CARD_MASTERCARD: 'Mastercard' };
+const METHODS: Record<Method, string> = PAYMENT_METHODS;
 const OPEN: Payment['status'][] = ['INITIATED', 'PENDING', 'AUTHORIZED'];
 // Money on its way back: the visit's own money lines change when it arrives.
 const MOVING: NonNullable<Payment['refund']>['status'][] = ['APPROVED', 'PROCESSING'];

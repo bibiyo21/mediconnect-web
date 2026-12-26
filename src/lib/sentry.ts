@@ -22,7 +22,7 @@ export function sentryEnvironment(value: string | undefined = process.env.NEXT_P
 
 /** The fixed words of the site's addresses (the folders in src/app). Anything else may name a person. */
 const ROUTE_WORDS = new Set([
-  'account', 'appointments', 'book', 'clinic-invitations', 'clinics', 'contact', 'delete', 'devices', 'doctors', 'family', 'hmo-cards',
+  'account', 'acknowledgement', 'appointments', 'book', 'clinic-invitations', 'clinics', 'contact', 'delete', 'devices', 'doctors', 'family', 'hmo-cards',
   'notifications', 'password', 'payments', 'phone-alerts', 'privacy', 'profile', 'register', 'reset-password', 'return', 'search', 'sign-in', 'terms',
 ]);
 

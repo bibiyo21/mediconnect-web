@@ -22,8 +22,12 @@ export const STATUS_LABELS: Record<Appointment['status'], string> = {
 };
 
 /** The server's fee (integer minor units) as text. Integer arithmetic only; nothing is added or worked out here. */
-export function formatFee({ amount, currency }: { amount: number; currency: string }): string {
-  if (amount === 0) return 'Free';
+export function formatFee(money: { amount: number; currency: string }): string {
+  return money.amount === 0 ? 'Free' : formatAmount(money);
+}
+
+/** The same, for a sum of money already paid or given back: nothing is "₱0.00", not "Free". */
+export function formatAmount({ amount, currency }: { amount: number; currency: string }): string {
   const minor = Math.abs(amount);
   const whole = String(Math.trunc(minor / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return `${amount < 0 ? '-' : ''}${currency === 'PHP' ? '₱' : `${currency} `}${whole}.${String(minor % 100).padStart(2, '0')}`;
@@ -85,9 +89,30 @@ export function freeCancelAfterAccept(until: string, timeZone?: string, now: Dat
     : `If you accept, you cannot cancel for free: free cancellation for the new time ended on ${at}.`;
 }
 
+/**
+ * What accepting a proposed time means for a later cancel, one sentence each. `kept_if_accepted` is the server's; where it is
+ * not sent, only the free-cancel time is said. No line for an HMO visit with a fee: the server sends no time, and it is not "free".
+ */
+export function acceptCancelRules(a: AppointmentDetail, now: Date = serverNow()): string[] {
+  const proposal = a.reschedule_proposal;
+  if (!proposal) return [];
+  if (a.fee.amount === 0) return ['This appointment has no fee.'];
+  if (a.payer_type === 'HMO') return [];
+  const until = proposal.free_cancel_until_if_accepted;
+  const kept = proposal.kept_if_accepted;
+  // Alone: a free-cancel time that has passed must not be said next to it.
+  if (kept?.amount === 0) return ['You can still cancel for free until the visit starts.'];
+  const rules = until ? [freeCancelAfterAccept(until, a.timezone, now)] : [];
+  if (kept && kept.amount > 0 && (!until || Date.parse(until) <= now.getTime())) {
+    rules.push(`If you accept and cancel later, ${formatFee(kept)} of the money you paid online is not returned.`);
+    if (a.needs_rescheduling && a.allowed_actions.includes('cancel')) rules.push('Now you can still cancel and get everything back.');
+  }
+  return rules;
+}
+
 export type CancellationPreview = NonNullable<AppointmentDetail['cancellation_preview']>;
 
-type Money = Pick<Appointment, 'due_at_clinic' | 'paid_online' | 'due_online' | 'paid_at_clinic'>;
+type Money = Pick<Appointment, 'due_at_clinic' | 'paid_online' | 'due_online' | 'paid_at_clinic' | 'discounted_at_clinic' | 'returned_at_clinic'>;
 
 /**
  * The money lines of a visit, from the server's figures only. An amount that is not sent, or is null (not this caller's to
@@ -99,6 +124,8 @@ export function moneyLines(a: Money & Pick<Appointment, 'status'>): [string, str
   if (a.paid_online && a.paid_online.amount > 0) lines.push([off ? 'Paid online, not returned so far' : 'Paid online', formatFee(a.paid_online)]);
   if (a.due_online && a.due_online.amount > 0) lines.push(['Still to pay online', formatFee(a.due_online)]);
   if (a.paid_at_clinic && a.paid_at_clinic.amount > 0) lines.push(['Paid at the clinic', formatFee(a.paid_at_clinic)]);
+  if (a.discounted_at_clinic && a.discounted_at_clinic.amount > 0) lines.push(['Discount at the clinic', formatFee(a.discounted_at_clinic)]);
+  if (a.returned_at_clinic && a.returned_at_clinic.amount > 0) lines.push(['Given back at the clinic', formatFee(a.returned_at_clinic)]);
   // What is left, as the server counts it: the clinic's records are already taken off.
   if (a.due_at_clinic && a.due_at_clinic.amount > 0) lines.push([a.status === 'COMPLETED' ? 'Still to pay at the clinic' : 'To pay at the clinic', formatFee(a.due_at_clinic)]);
   return lines;
@@ -145,6 +172,21 @@ function ending(a: Ending): (typeof ENDED)[keyof typeof ENDED] | null {
 }
 
 export const statusLabel = (a: Ending) => ending(a)?.label ?? STATUS_LABELS[a.status];
+
+/** Something was paid for this visit, by the visit's own figures or its payment record: there is something to acknowledge. */
+export function somethingPaid(a: AppointmentDetail, payment: Payment | null): boolean {
+  const paid = [a.paid_online, a.paid_at_clinic, a.returned_at_clinic].some((m) => m && m.amount > 0);
+  return paid || !!a.desk_payments?.length || (a.clinic_payment?.amount_collected ?? 0) > 0 || !!payment?.paid_at;
+}
+
+/**
+ * Visits for which the server answered that there is no acknowledgement (the clinic settings are off): their button is
+ * hidden for as long as this page is open. Holds ids only.
+ */
+export const noAcknowledgement = new Set<string>();
+
+export const PAYMENT_METHODS = { GCASH: 'GCash', MAYA: 'Maya', CARD_VISA: 'Visa card', CARD_MASTERCARD: 'Mastercard' };
+export const DESK_METHODS = { CASH: 'Cash', CARD: 'Card', BANK_TRANSFER: 'Bank transfer', OTHER: 'Other' };
 
 /** What the refund record shows about the money, and nothing where it shows no return under way or done. */
 function returned(refund: Payment['refund']): string {

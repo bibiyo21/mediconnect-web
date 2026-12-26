@@ -8,7 +8,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice, SelectField } from '@/components/ui';
 import { ApiError, get, isNotFound, post, userMessage } from '@/lib/api';
-import { endedText, formatFee, formatWhen, inDoubt, paysAtClinic, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
+import { endedText, formatFee, formatWhen, inDoubt, PAY_GONE_BY_HAND, paysAtClinic, useIdempotencyKey, type AppointmentDetail, type Payment } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 import { useNow } from '@/lib/useNow';
 
@@ -273,8 +273,12 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
   const canStart = !tooLate && !reviewing && canPay && unpaid && !holdEnded(a.hold_expires_at, now) && (payment === 'none' || current?.can_start_payment === true);
   // No payment is open and the server does not offer one: say so plainly, with no payment control.
   const unavailable = !tooLate && !reviewing && unpaid && !canPay && !open && (payment === 'none' || current !== null) && !holdEnded(a.hold_expires_at, now);
+  // No money is kept for the visit: no payment, or one that ended without it or whose money is going back.
+  const noMoney = current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status) || goingBack(current);
+  // At a clinic that approves by hand, payment withdrawn while the time is still reserved does not come back.
+  const byHand = a.approval_mode === 'MANUAL' && a.hold_expires_at !== null && noMoney;
   // A request the clinic never answered, or that was paid too late, says so itself: no reserved time ran out.
-  const bookAgain = !endedText(a) && (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at, now))) && (current === null ? payment === 'none' : ['FAILED', 'EXPIRED', 'CANCELLED'].includes(current.status) || goingBack(current));
+  const bookAgain = !endedText(a) && (a.status === 'EXPIRED' || (unpaid && holdEnded(a.hold_expires_at, now))) && noMoney;
 
   return (
     <section className="booking" aria-labelledby="payment-heading">
@@ -290,7 +294,7 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
       {current && !reviewing ? <p role="status">{outcomeText(current, a.status)}</p> : null}
       {reviewing ? <p role="status">{UNDER_REVIEW}</p> : null}
       {current && !open && current.id === gaveUp && !moneyRefund(current) ? <p role="status">{GIVEN_UP}</p> : null}
-      {unavailable ? <p role="status">{UNAVAILABLE}</p> : null}
+      {unavailable ? <p role="status">{byHand ? PAY_GONE_BY_HAND : UNAVAILABLE}</p> : null}
       {current && open ? (
         <>
           {link ? (
@@ -327,7 +331,7 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
           if (!method) return setMethodError('Choose how to pay.');
           void start(method);
         }}>
-          <p>To confirm this appointment, pay {a.paid_online === undefined ? formatFee(a.fee) : a.due_online ? formatFee(a.due_online) : 'the reservation fee'}. You enter wallet or card details on the payment provider&apos;s page, not here.</p>
+          <p>{a.approval_mode === 'MANUAL' ? 'To send your request to the clinic' : 'To confirm this appointment'}, pay {a.paid_online === undefined ? formatFee(a.fee) : a.due_online ? formatFee(a.due_online) : 'the reservation fee'}. You enter wallet or card details on the payment provider&apos;s page, not here.</p>
           <SelectField label="Payment method" value={method} disabled={unknown || busy} error={methodError} onChange={(e) => { setMethod(e.target.value as Method); setMethodError(''); }}>
             <option value="">Choose a method</option>
             {Object.entries(METHODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

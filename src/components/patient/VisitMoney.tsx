@@ -21,8 +21,8 @@ export function WaivedNotice({ visit }: { visit: Appointment }) {
   return note ? <p className="notice" role="note">{note}</p> : null;
 }
 
-/** `thenApproval`: the clinic approves by hand after the payment. */
-export function UnpaidNotice({ visit, role, thenApproval }: { visit: Pick<Appointment, 'hold_expires_at' | 'timezone'>; role: 'note' | 'status'; thenApproval?: boolean }) {
+/** `thenApproval`: the clinic approves by hand after the payment. `payGone`: and payment is no longer offered. */
+export function UnpaidNotice({ visit, role, thenApproval, payGone }: { visit: Pick<Appointment, 'hold_expires_at' | 'timezone'>; role: 'note' | 'status'; thenApproval?: boolean; payGone?: boolean }) {
   const now = useNow([visit.hold_expires_at]);
-  return <p className="notice notice--warning" role={role}>{unpaidMessage(visit.hold_expires_at, visit.timezone, now, thenApproval)}</p>;
+  return <p className="notice notice--warning" role={role}>{unpaidMessage(visit.hold_expires_at, visit.timezone, now, thenApproval, payGone)}</p>;
 }

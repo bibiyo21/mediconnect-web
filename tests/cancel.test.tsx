@@ -61,7 +61,7 @@ describe('cancelling an appointment', () => {
     expect(await screen.findByText('Cancelling will open a refund request for ₱650.01. Staff must approve it before any money is returned.')).toBeTruthy();
     await confirm();
     await screen.findByText('The appointment was cancelled.');
-    expect(sent()[0].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: 'FULL' });
+    expect(sent()[0].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: 'FULL', expected_refund_by_itself: false });
   });
 
   it.each<[Preview['refund_eligibility'], string]>([
@@ -75,7 +75,7 @@ describe('cancelling an appointment', () => {
     expect(screen.queryByText(/full refund|₱650/i)).toBeNull();
     await confirm();
     await screen.findByText('The appointment was cancelled.');
-    expect(sent()[0].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: eligibility });
+    expect(sent()[0].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: eligibility, expected_refund_by_itself: false });
   });
 
   it('says a free appointment has no fee', async () => {
@@ -103,7 +103,7 @@ describe('cancelling an appointment', () => {
     expect(sent()).toHaveLength(1);
     await confirm();
     await screen.findByText('The appointment was cancelled.');
-    expect(sent()[1].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: 'NONE' });
+    expect(sent()[1].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: 'NONE', expected_refund_by_itself: false });
     expect(sent()[1].key).not.toBe(sent()[0].key);
   });
 
@@ -114,6 +114,46 @@ describe('cancelling an appointment', () => {
     await screen.findByText(/nothing was cancelled/);
     await confirm();
     await screen.findByText('The appointment was cancelled.');
+    expect(sent()[1].key).not.toBe(sent()[0].key);
+  });
+
+  const BY_ITSELF = 'Cancelling returns all the money you paid: ₱650.01.';
+  const waiting = { status: 'PENDING_CONFIRMATION' as const, payer_type: 'SELF_PAY' as const };
+
+  it('says the money returns by itself only when the preview says so, and sends that it was shown', async () => {
+    routes[READ] = [detail({ ...FULL, refund_by_itself: true }, waiting)];
+    await open();
+    expect(await screen.findByText(BY_ITSELF)).toBeTruthy();
+    expect(screen.queryByText(/[Ss]taff/)).toBeNull();
+    await confirm();
+    await screen.findByText('The appointment was cancelled.');
+    expect(sent()[0].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: 'FULL', expected_refund_by_itself: true });
+  });
+
+  it('does not work it out from a waiting status', async () => {
+    routes[READ] = [detail(FULL, waiting)];
+    await open();
+    expect(await screen.findByText(/Cancelling will open a refund request for ₱650\.01\. Staff must approve it/)).toBeTruthy();
+    expect(screen.queryByText(BY_ITSELF)).toBeNull();
+    await confirm();
+    await screen.findByText('The appointment was cancelled.');
+    expect(sent()[0].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: 'FULL', expected_refund_by_itself: false });
+  });
+
+  it('cancels nothing when the clinic approves while the question is open, then asks again with a new key', async () => {
+    routes[READ] = [detail({ ...FULL, refund_by_itself: true }, waiting), detail({ ...FULL, refund_by_itself: true }, waiting), detail(FULL)];
+    routes[CANCEL] = [refuse(409, 'INVALID_STATE_TRANSITION', 'refund_changed'), ok<Detail>(appointment)];
+    await open();
+    expect(await screen.findByText(BY_ITSELF)).toBeTruthy();
+    await confirm();
+    expect(await screen.findByText(/refund request for ₱650\.01/)).toBeTruthy();
+    expect(screen.getByText(/nothing was cancelled/)).toBeTruthy();
+    expect(screen.queryByText(BY_ITSELF)).toBeNull();
+    expect(sent()).toHaveLength(1);
+    await confirm();
+    await screen.findByText('The appointment was cancelled.');
+    expect(sent()[0].body).toMatchObject({ expected_refund_by_itself: true });
+    expect(sent()[1].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: 'FULL', expected_refund_by_itself: false });
     expect(sent()[1].key).not.toBe(sent()[0].key);
   });
 

@@ -43,11 +43,15 @@ export const formatDate = (iso: string, timeZone = 'Asia/Manila') => inZone(iso,
 /** "Tue, Nov 24, 2026, 9:00 AM (Philippine time)". */
 export const formatWhen = (iso: string, timeZone = 'Asia/Manila') => `${formatDate(iso, timeZone)}, ${formatTime(iso, timeZone)} (${zoneName(timeZone)})`;
 
+/** Payment is no longer offered while the time is still reserved, at a clinic that approves by hand. */
+export const PAY_GONE_BY_HAND = 'This visit can no longer be paid for here. The clinic may not have enough time left to answer before it. Book another time, or contact the clinic.';
+
 /** What an unpaid booking really is. Shown after booking and on the appointment page. Never promise that paying will work: no real provider is live yet (D-05). */
-export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, now: Date = serverNow(), thenApproval = false): string {
+export function unpaidMessage(holdExpiresAt: string | null, timeZone?: string, now: Date = serverNow(), thenApproval = false, payGone = false): string {
   const base = 'You do not have a visit yet: this is not confirmed until your payment is.';
   const next = 'If you cannot pay online, contact the clinic.';
   if (!holdExpiresAt) return `${base} ${next}`;
+  if (payGone && Date.parse(holdExpiresAt) > now.getTime()) return PAY_GONE_BY_HAND;
   const at = formatWhen(holdExpiresAt, timeZone);
   return Date.parse(holdExpiresAt) > now.getTime()
     ? `${base} The time is reserved until ${at}, then it is released. ${next}${thenApproval ? ' After you pay, the clinic must still approve your request.' : ''}`
@@ -136,22 +140,27 @@ export function endedText(a: Ending, refund: Payment['refund'] = null): string |
 
 /** For a visit whose fee the clinic's staff waived. Not for one that waits or will not take place: nothing is to be paid then. */
 export function waivedNote(a: Pick<Appointment, 'status' | 'reservation_fee_waived_by_clinic'>): string | null {
-  const paid: Appointment['status'][] = ['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'COMPLETED', 'INTERRUPTED'];
-  return a.reservation_fee_waived_by_clinic && paid.includes(a.status) ? 'The clinic waived the reservation fee. You pay at the clinic.' : null;
+  const waived = 'The clinic waived the reservation fee.';
+  const toPay: Appointment['status'][] = ['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'INTERRUPTED'];
+  if (!a.reservation_fee_waived_by_clinic) return null;
+  if (a.status === 'COMPLETED') return waived;
+  return toPay.includes(a.status) ? `${waived} You pay at the clinic.` : null;
 }
 
 /** True where the visit's own figures would let a screen say that nothing was paid online. A waived fee paid late looks like this too. */
 export const showsNothingPaid = (a: Money) => paysAtClinic(a) || a.paid_online?.amount === 0;
 
+/** The money goes back without anyone deciding: only where the server says so, and names the amount. */
+export const returnsByItself = (preview: CancellationPreview) => preview.refund_by_itself === true && !!preview.refund_request_amount;
+
 /**
- * What cancelling would do about money. Worded only from `refund_request_amount`: a request staff decide, except while the visit
- * waits for the clinic.
+ * What cancelling would do about money. Worded only from `refund_request_amount`: a request staff decide, unless the server says
+ * that the money returns by itself.
  * `maybePaid`: the payment shows money received, or could not be read, so it is not said that nothing was paid.
  */
-export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }, visit: Money & { status?: Appointment['status'] } = {}, maybePaid = false): string {
+export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }, visit: Money = {}, maybePaid = false): string {
   if (preview.refund_request_amount) {
-    // While the clinic has not answered, the money goes back by itself.
-    if (visit.status === 'PENDING_CONFIRMATION') return `Cancelling returns all the money you paid: ${formatFee(preview.refund_request_amount)}.`;
+    if (returnsByItself(preview)) return `Cancelling returns all the money you paid: ${formatFee(preview.refund_request_amount)}.`;
     return `Cancelling will open a refund request for ${formatFee(preview.refund_request_amount)}. Staff must approve it before any money is returned.`;
   }
   if (fee.amount === 0) return 'This appointment has no fee.';

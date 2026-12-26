@@ -9,7 +9,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { RefusedAccount } from './RefusedAccount';
 import { Button, Notice, PageState } from '@/components/ui';
-import { ApiError, get } from '@/lib/api';
+import { ApiError, get, isNotFound } from '@/lib/api';
 import { endedText, formatFee, formatWhen, statusLabel, type AppointmentDetail, type Payment } from '@/lib/appointments';
 import { signInHref } from '@/lib/next';
 import { useSession } from '@/lib/session';
@@ -37,7 +37,7 @@ export function PaymentReturn() {
   return <Payments key={account?.id} />;
 }
 
-/** `payment` null: the server has none (404). `appointment` null: the visit could not be read; the payment still shows. */
+/** `payment` null: the API says there is none (its own NOT_FOUND), or this account may not see it. `appointment` null: the visit could not be read; the payment still shows. */
 type Latest = { payment: Payment | null; appointment: AppointmentDetail | null; forbidden?: boolean };
 
 async function readLatest(signal: AbortSignal): Promise<Latest> {
@@ -45,7 +45,8 @@ async function readLatest(signal: AbortSignal): Promise<Latest> {
   try {
     payment = (await get('/payments/latest', { signal })) as Payment;
   } catch (error) {
-    if (error instanceof ApiError && (error.status === 404 || error.status === 403)) return { payment: null, appointment: null, forbidden: error.status === 403 };
+    const forbidden = error instanceof ApiError && error.status === 403;
+    if (forbidden || isNotFound(error)) return { payment: null, appointment: null, forbidden };
     throw error;
   }
   try {

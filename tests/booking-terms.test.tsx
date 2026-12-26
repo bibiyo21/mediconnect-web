@@ -718,7 +718,7 @@ describe('a clinic that approves by hand, paid online', () => {
 
   it('says that cancelling a waiting request returns all the money, with no staff approval', async () => {
     routes['GET /appointments/a1/payment'] = [ok<Pay>(paidPayment({ appointment_status: 'PENDING_CONFIRMATION' }))];
-    await view({ status: 'PENDING_CONFIRMATION', confirm_by: '2027-01-04T01:00:00Z', allowed_actions: ['cancel'], ...paidOnline, cancellation_preview: { refund_eligibility: 'FULL', refund_request_amount: php(20000), free_cancel_until: '2027-01-04T01:00:00Z' } });
+    await view({ status: 'PENDING_CONFIRMATION', confirm_by: '2027-01-04T01:00:00Z', allowed_actions: ['cancel'], ...paidOnline, cancellation_preview: { refund_eligibility: 'FULL', refund_request_amount: php(20000), free_cancel_until: '2027-01-04T01:00:00Z', refund_by_itself: true } });
     await press('Cancel appointment');
     await screen.findByText('Cancelling returns all the money you paid: ₱200.00.');
     expect(page()).not.toMatch(/[Ss]taff/);
@@ -777,7 +777,7 @@ describe('a clinic that approves by hand, paid online', () => {
 describe('a fee the clinic waived', () => {
   const waived = { reservation_fee_waived_by_clinic: true, due_at_clinic: php(100000) };
 
-  it.each(['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'COMPLETED'] as const)('says so on a %s visit and in the list', async (status) => {
+  it.each(['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'INTERRUPTED'] as const)('says so on a %s visit and in the list', async (status) => {
     routes['GET /appointments/a1/payment'] = [noPayment];
     await view({ status, ...waived });
     expect(screen.getByText(WAIVED)).toBeTruthy();
@@ -786,10 +786,67 @@ describe('a fee the clinic waived', () => {
     expect(screen.getByText(WAIVED)).toBeTruthy();
   });
 
+  it('says only that it was waived on a completed visit and in the list', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ status: 'COMPLETED', ...waived });
+    expect(screen.getByText('The clinic waived the reservation fee.')).toBeTruthy();
+    expect(page()).not.toContain('You pay at the clinic');
+    cleanup();
+    await list({ status: 'COMPLETED', ...waived });
+    expect(screen.getByText('The clinic waived the reservation fee.')).toBeTruthy();
+    expect(page()).not.toContain('You pay at the clinic');
+  });
+
   it.each(['CANCELLED', 'NO_SHOW', 'EXPIRED'] as const)('does not speak of paying on a %s visit', async (status) => {
     routes['GET /appointments/a1/payment'] = [noPayment];
     await view({ status, ...waived, due_at_clinic: php(0) });
     expect(page()).not.toContain('waived');
+  });
+});
+
+// Booking fees: the visit read says who approves (approval_mode), and a completed visit's waived fee.
+describe('a visit whose clinic approves by hand, by the visit read alone', () => {
+  const PAY_GONE = 'This visit can no longer be paid for here. The clinic may not have enough time left to answer before it. Book another time, or contact the clinic.';
+  const unpaid: Partial<Detail> = { status: 'PENDING_PAYMENT', hold_expires_at: holdEnds, paid_online: php(0), due_online: php(20000), due_at_clinic: php(80000) };
+
+  it('says on the visit page that the request still needs approval after paying', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ ...unpaid, approval_mode: 'MANUAL', allowed_actions: ['pay'] });
+    await screen.findByText(/To send your request to the clinic, pay ₱200\.00\./);
+    expect(page()).toContain(THEN_APPROVES);
+    expect(page()).not.toContain('To confirm this appointment');
+  });
+
+  it.each<[string, Partial<Detail>]>([['confirms by itself', { approval_mode: 'AUTO' }], ['is not named', {}]])('stays as before where the clinic %s', async (_, over) => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ ...unpaid, ...over, allowed_actions: ['pay'] });
+    await screen.findByText(/To confirm this appointment, pay ₱200\.00\./);
+    expect(page()).not.toContain(THEN_APPROVES);
+    cleanup();
+    await view({ ...unpaid, ...over });
+    await screen.findByText(/Online payment is not available right now/);
+    expect(page()).not.toContain(PAY_GONE);
+  });
+
+  it('says on the page and in the payment part that it can no longer be paid for here', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ ...unpaid, approval_mode: 'MANUAL' });
+    await waitFor(() => expect(screen.getAllByText(PAY_GONE)).toHaveLength(2));
+    expect(page()).not.toMatch(/Try again later|After you pay|If you cannot pay online/);
+  });
+
+  it('does not tell a patient whose payment is being checked to book again', async () => {
+    routes['GET /appointments/a1/payment'] = [ok<Pay>(paidPayment({ appointment_status: 'PENDING_PAYMENT', under_review: true }))];
+    await view({ ...unpaid, approval_mode: 'MANUAL' });
+    await screen.findByText(/We received a payment that does not match the amount/);
+    expect(page()).not.toContain(PAY_GONE);
+  });
+
+  it('shows the ordinary unpaid text once the reservation has ended', async () => {
+    routes['GET /appointments/a1/payment'] = [noPayment];
+    await view({ ...unpaid, approval_mode: 'MANUAL', hold_expires_at: '2026-01-04T01:00:00Z' });
+    await screen.findByText(/The reservation ended at/);
+    expect(page()).not.toContain(PAY_GONE);
   });
 });
 

@@ -12,6 +12,8 @@ vi.mock('@/lib/session', () => ({ useSession: () => session, REQUEST_TIMEOUT_MS:
 type Reply = [number, object] | 'network';
 const ok = <T = never,>(data: NoInfer<T>, status = 200): Reply => [status, { success: true, data, meta: {} }];
 const refuse = (status: number, errors: Record<string, string[]> = {}): Reply => [status, { success: false, message: 'Refused.', errors }];
+/** The API's own "there is none". */
+const noneFound: Reply = [404, { success: false, code: 'NOT_FOUND', message: 'Refused.', errors: {} }];
 
 let routes: Record<string, Reply[]>;
 let calls: { route: string; body: unknown; url: string }[];
@@ -31,7 +33,7 @@ beforeEach(() => {
     if (path === '/sanctum/csrf-cookie') return new Response(null, { status: 204 });
     const route = `${init.method ?? 'GET'} ${path}`;
     calls.push({ route, url, body: init.body ? JSON.parse(String(init.body)) : undefined });
-    const queue = routes[route] ?? [refuse(404)];
+    const queue = routes[route] ?? [noneFound];
     const reply = queue.length > 1 ? queue.shift()! : queue[0];
     if (reply === 'network') throw new TypeError('offline');
     return Response.json(reply[1], { status: reply[0] });
@@ -200,6 +202,13 @@ describe('the payment return page', () => {
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
+  it('never takes a 404 that is not the API’s own as "no payment"', async () => {
+    routes[latest] = [refuse(404)];
+    await show(<PaymentReturn />);
+    expect(screen.getByRole('alert').textContent).toContain('Do not pay again');
+    expect(screen.queryByText(/We found no payment/)).toBeNull();
+  });
+
   it('keeps the payment when the visit cannot be read', async () => {
     routes[latest] = [found({ status: 'PAID', appointment_status: 'CONFIRMED' })];
     routes[detail] = [refuse(500)];
@@ -251,7 +260,7 @@ describe('the payment return page', () => {
   });
 
   it('builds the page again for another account, showing nothing of the one before', async () => {
-    routes[latest] = [found(), refuse(404)];
+    routes[latest] = [found(), noneFound];
     let again!: (node: React.ReactNode) => void;
     await act(async () => { again = render(<PaymentReturn />).rerender; });
     expect(screen.getByRole('heading', { level: 2 })).toBeTruthy();

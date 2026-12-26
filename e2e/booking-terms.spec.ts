@@ -160,7 +160,7 @@ test('a clinic that approves by hand, paid online: what is said before booking',
 
 test('a paid request that waits, and cancelling it by keyboard', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await mockApi(page, { payment: payment(), visit: { status: 'PENDING_CONFIRMATION', confirm_by: startsAt, allowed_actions: ['cancel'], ...paid, cancellation_preview: { refund_eligibility: 'FULL', refund_request_amount: php(10000), free_cancel_until: startsAt } } });
+  await mockApi(page, { payment: payment(), visit: { status: 'PENDING_CONFIRMATION', confirm_by: startsAt, allowed_actions: ['cancel'], ...paid, cancellation_preview: { refund_eligibility: 'FULL', refund_request_amount: php(10000), free_cancel_until: startsAt, refund_by_itself: true } } });
   await page.goto(`/account/appointments/${VISIT}`);
   await expect(page.getByText('We received your payment. Your visit is not confirmed yet.', { exact: false })).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: 'Cancel appointment' }).press('Enter');
@@ -180,5 +180,68 @@ test('a paid request that ended, and a waived fee', async ({ page }) => {
   await mockApi(page, { visit: { status: 'CONFIRMED', reservation_fee_waived_by_clinic: true, due_at_clinic: php(100000) } });
   await page.reload();
   await expect(page.getByText('The clinic waived the reservation fee. You pay at the clinic.')).toBeVisible({ timeout: 15_000 });
+  await checkPage(page);
+});
+
+const unpaidByHand: Partial<Data<'/appointments/{id}'>> = { status: 'PENDING_PAYMENT', approval_mode: 'MANUAL', hold_expires_at: new Date(Date.now() + 3600_000).toISOString(), paid_online: php(0), due_online: php(10000), due_at_clinic: php(90000) };
+
+test('an unpaid visit whose clinic approves by hand, with and without payment on offer', async ({ page }) => {
+  await mockApi(page, { visit: { ...unpaidByHand, allowed_actions: ['pay'] } });
+  await page.goto(`/account/appointments/${VISIT}`);
+  await expect(page.getByText('To send your request to the clinic, pay ₱100.00.', { exact: false })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('After you pay, the clinic must still approve your request.', { exact: false })).toBeVisible();
+  await checkPage(page);
+  await mockApi(page, { visit: unpaidByHand });
+  await page.reload();
+  await expect(page.getByText('This visit can no longer be paid for here.', { exact: false })).toHaveCount(2, { timeout: 15_000 });
+  await expect(page.getByLabel('Payment method')).toHaveCount(0);
+  await checkPage(page);
+});
+
+test('the clinic approves while the cancel question is open: nothing is cancelled and the new outcome is asked', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const preview = { refund_eligibility: 'FULL' as const, refund_request_amount: php(10000), free_cancel_until: startsAt };
+  const waiting: Partial<Data<'/appointments/{id}'>> = { status: 'PENDING_CONFIRMATION', confirm_by: startsAt, allowed_actions: ['cancel'], ...paid, cancellation_preview: { ...preview, refund_by_itself: true } };
+  await mockApi(page, { payment: payment(), visit: waiting });
+  const sent: unknown[] = [];
+  const keys: (string | undefined)[] = [];
+  let approved = false;
+  await page.route(new RegExp(`/api/v1/appointments/${VISIT}(/cancel)?$`), async (route) => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') return route.fallback();
+    if (request.method() === 'POST') {
+      sent.push(request.postDataJSON());
+      keys.push(request.headers()['idempotency-key']);
+      if (!approved) {
+        approved = true;
+        return route.fulfill({ status: 409, headers, json: { success: false, code: 'INVALID_STATE_TRANSITION', reason_code: 'refund_changed', message: 'Changed.', errors: {} } });
+      }
+    }
+    const visit = approved ? anAppointment({ ...waiting, status: 'CONFIRMED', confirm_by: undefined, cancellation_preview: preview }) : anAppointment(waiting);
+    return route.fulfill({ headers, json: { success: true, data: visit, meta: {}, message: null } });
+  });
+  await page.goto(`/account/appointments/${VISIT}`);
+  await page.getByRole('button', { name: 'Cancel appointment' }).press('Enter');
+  await expect(page.getByText('Cancelling returns all the money you paid: ₱100.00.')).toBeVisible({ timeout: 15_000 });
+  await page.getByLabel('Reason').selectOption('OTHER');
+  await page.getByRole('button', { name: 'Yes, cancel it' }).press('Enter');
+  await expect(page.getByText('so nothing was cancelled.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Cancelling will open a refund request for ₱100.00.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Cancelling returns all the money')).toHaveCount(0);
+  await checkPage(page);
+  await page.getByRole('button', { name: 'Yes, cancel it' }).press('Enter');
+  await expect(page.getByText('The appointment was cancelled.')).toBeVisible();
+  expect(sent).toEqual([
+    { reason: 'OTHER', expected_refund_eligibility: 'FULL', expected_refund_by_itself: true },
+    { reason: 'OTHER', expected_refund_eligibility: 'FULL', expected_refund_by_itself: false },
+  ]);
+  expect(keys[1]).not.toBe(keys[0]);
+});
+
+test('a completed visit with a waived fee says only that it was waived', async ({ page }) => {
+  await mockApi(page, { visit: { status: 'COMPLETED', reservation_fee_waived_by_clinic: true, due_at_clinic: php(100000) } });
+  await page.goto(`/account/appointments/${VISIT}`);
+  await expect(page.getByText('The clinic waived the reservation fee.', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('You pay at the clinic', { exact: false })).toHaveCount(0);
   await checkPage(page);
 });

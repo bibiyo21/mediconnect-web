@@ -231,7 +231,7 @@ test('shows the refund outcome before cancelling and asks again when it changes'
   await checkPage(page);
   await page.getByRole('button', { name: 'Yes, cancel it' }).click();
   await expect(page.getByText('The appointment was cancelled.')).toBeVisible();
-  expect(api.cancels).toEqual([{ reason: 'OTHER', expected_refund_eligibility: 'FULL' }, { reason: 'OTHER', expected_refund_eligibility: 'NONE' }]);
+  expect(api.cancels).toEqual([{ reason: 'OTHER', expected_refund_eligibility: 'FULL', expected_refund_by_itself: false }, { reason: 'OTHER', expected_refund_eligibility: 'NONE', expected_refund_by_itself: false }]);
   expect(api.keys[0]).not.toBe(api.keys[1]);
 });
 

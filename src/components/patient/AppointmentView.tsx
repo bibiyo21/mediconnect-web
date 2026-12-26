@@ -10,7 +10,7 @@ import { RescheduleProposal } from '@/components/patient/RescheduleProposal';
 import { MoneyLines, UnpaidNotice, WaitingNotice, WaivedNotice } from '@/components/patient/VisitMoney';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, isNotFound, post, userMessage } from '@/lib/api';
-import { cancellationOutcome, endedText, formatDate, formatFee, formatWhen, inDoubt, showsNothingPaid, statusLabel, useIdempotencyKey, type AppointmentDetail, type CancellationPreview, type Payment } from '@/lib/appointments';
+import { cancellationOutcome, endedText, formatDate, formatFee, formatWhen, inDoubt, returnsByItself, showsNothingPaid, statusLabel, useIdempotencyKey, type AppointmentDetail, type CancellationPreview, type Payment } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
 type Reason = components['schemas']['CancelAppointmentRequest']['reason'];
@@ -130,7 +130,9 @@ export function AppointmentView({ id }: { id: string }) {
     setChanged(false);
     setBusy(true);
     // The server refuses (409 refund_changed) if the outcome is no longer the one shown. Null is a real value.
-    const body = shown.preview ? { reason, expected_refund_eligibility: shown.preview.refund_eligibility } : { reason };
+    const body = shown.preview
+      ? { reason, expected_refund_eligibility: shown.preview.refund_eligibility, expected_refund_by_itself: returnsByItself(shown.preview) }
+      : { reason };
     try {
       await post('/appointments/{id}/cancel', body, { params: { id }, idempotencyKey: key.keyFor(JSON.stringify(body)) });
       key.settle();
@@ -175,7 +177,11 @@ export function AppointmentView({ id }: { id: string }) {
       <p><Link href="/account/appointments">← My appointments</Link></p>
       <h1 ref={heading} tabIndex={-1}>Appointment {a.reference_code}</h1>
       {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
-      {a.status === 'PENDING_PAYMENT' ? <UnpaidNotice visit={a} role="note" /> : null}
+      {a.status === 'PENDING_PAYMENT' ? (
+        <UnpaidNotice visit={a} role="note" thenApproval={a.approval_mode === 'MANUAL'}
+          // Not while a payment is being checked: "book another time" could mean paying twice.
+          payGone={a.approval_mode === 'MANUAL' && !a.allowed_actions.includes('pay') && !payment?.under_review} />
+      ) : null}
       <WaitingNotice visit={a} />
       {ended ? <p className="notice notice--warning" role="note">{ended} <Link href={`/book/${a.doctor.id}`}>Book another time</Link></p> : null}
       <WaivedNotice visit={a} />

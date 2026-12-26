@@ -8,7 +8,9 @@ const ID = '01a1ed01-0000-7000-8000-0000000000a1';
 const soon = new Date(Date.now() + 600_000).toISOString();
 type Detail = Data<'/appointments/{id}'>;
 type Preview = NonNullable<Detail['cancellation_preview']>;
-const preview = (refund_eligibility: Preview['refund_eligibility'], amount: number | null = null): Preview => ({ refund_eligibility, refund_request_amount: amount === null ? null : { amount, currency: 'PHP' }, free_cancel_until: null });
+const preview = (refund_eligibility: Preview['refund_eligibility'], amount: number | null = null): Preview => ({ refund_eligibility, refund_request_amount: amount === null ? null : { amount, currency: 'PHP' },
+  // A deadline that passed is sent with its time; null is only where nothing is refunded or the fee is never returned.
+  free_cancel_until: refund_eligibility === 'NONE' ? '2026-01-04T01:00:00Z' : null });
 const FULL = preview('FULL', 65001);
 const NONE = preview('NONE');
 const appointment: Detail = { id: ID, reference_code: 'MCTEST2345', status: 'CONFIRMED', consultation_type: 'IN_PERSON', starts_at: soon, ends_at: soon, timezone: 'Asia/Manila', patient: { id: 'p1', first_name: 'Juan', last_name: 'Testpatient' }, doctor: { id: 'd1', display_name: 'Dr. Test' }, location: { id: 'l1', name: 'Branch', clinic_id: 'c1', clinic_name: 'Test Clinic' }, service: { id: 'sv1', name: 'Consultation' }, payer_type: 'HMO', fee: { amount: 70000, currency: 'PHP' }, hold_expires_at: null, cancelled_by_party: null, cancellation_reason: null, refund_eligibility: null, needs_rescheduling: false, checked_in_at: null, history: [], reschedule_proposal: null, has_open_reschedule_proposal: false, reservation_fee_waived_by_clinic: false, coverage: null, clinic_payment: null, allowed_actions: ['cancel'], doctor_service_mode_id: 'm1' };
@@ -76,6 +78,19 @@ describe('cancelling an appointment', () => {
     await confirm();
     await screen.findByText('The appointment was cancelled.');
     expect(sent()[0].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: eligibility, expected_refund_by_itself: false });
+  });
+
+  it('shows a partial refund with the kept fee and sends PARTIAL, again after refund_changed', async () => {
+    routes[READ] = [detail(preview('PARTIAL', 50000))];
+    routes[CANCEL] = [refuse(409, 'INVALID_STATE_TRANSITION', 'refund_changed'), ok<Detail>(appointment)];
+    await open();
+    expect(await screen.findByText('The reservation fee is not returned. Cancelling will open a refund request for ₱500.00. Staff must approve it before any money is returned.')).toBeTruthy();
+    await confirm();
+    await screen.findByText(/The refund outcome changed, so nothing was cancelled/);
+    await confirm();
+    await screen.findByText('The appointment was cancelled.');
+    expect(sent()[1].body).toEqual({ reason: 'OTHER', expected_refund_eligibility: 'PARTIAL', expected_refund_by_itself: false });
+    expect(sent()[1].key).not.toBe(sent()[0].key);
   });
 
   it('says a free appointment has no fee', async () => {

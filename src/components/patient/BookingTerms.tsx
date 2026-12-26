@@ -3,7 +3,7 @@
 /** What a self-pay visit costs, how it can be paid, and what booking and cancelling it mean. All from the server's terms. */
 import { useEffect, useRef } from 'react';
 import { formatFee } from '@/lib/appointments';
-import { cancelBeforeAndAfterApproval, freeCancelText, needsApproval, optionLabel, PAID_THEN_APPROVED, paidThenApproved, PAYMENT_CONFIRMS, type PaymentChoice, type PaymentOption, type Terms } from '@/lib/terms';
+import { cancelBeforeAndAfterApproval, freeCancelText, missedVisitText, needsApproval, nothingOnlineText, optionLabel, PAID_THEN_APPROVED, paidThenApproved, PAYMENT_CONFIRMS, type PaymentChoice, type PaymentOption, type Terms } from '@/lib/terms';
 
 type Props = {
   terms: Terms;
@@ -29,6 +29,7 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
   const online = option ? option.choice !== 'CLINIC' : terms.payment_options.some((o) => o.choice !== 'CLINIC');
   const reduction = terms.follow_up_reduction;
   const fee = terms.reservation_fee;
+  const missedVisit = missedVisitText(terms.no_show);
 
   return (
     <>
@@ -77,9 +78,12 @@ export function BookingTerms({ terms, option, timeZone, disabled, missing, onCho
         <p className="notice" role="note">You pay at the clinic. You do not pay anything online.</p>
       ) : null}
       {priced && online ? (
-        <p>{(byHand ? cancelBeforeAndAfterApproval : freeCancelText)(terms.cancellation, timeZone)}</p>
+        <>
+          <p>{(byHand ? cancelBeforeAndAfterApproval : freeCancelText)(terms.cancellation, timeZone)}</p>
+          {missedVisit ? <p>{missedVisit}</p> : null}
+        </>
       ) : priced ? (
-        <p>You do not pay anything online, so there is nothing to refund if you cancel.</p>
+        <p>{nothingOnlineText(terms.payer_type)}</p>
       ) : null}
     </>
   );

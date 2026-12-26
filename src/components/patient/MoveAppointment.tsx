@@ -173,6 +173,9 @@ export function MoveAppointment({ appointment: a, onClose }: Props) {
 
   // Free cancellation is counted from the new start; it matters only where money was paid online.
   const paidOnline = a.payer_type !== 'HMO' && a.fee.amount > 0 && !paysAtClinic(a);
+  // Not where moving can lose nothing: the fee is never returned (no time), or nothing is ever kept (free until the start).
+  const until = a.cancellation_preview?.free_cancel_until;
+  const nothingToLose = until === null || (!!until && !a.needs_rescheduling && Date.parse(until) === Date.parse(a.starts_at));
 
   if (hold) {
     return (
@@ -186,7 +189,7 @@ export function MoveAppointment({ appointment: a, onClose }: Props) {
           <dt>Where</dt><dd>{place}</dd>
           <dt>Fee</dt><dd>{formatFee(a.fee)} (unchanged)</dd>
         </dl>
-        {paidOnline ? <p className="notice notice--warning" role="note">Free cancellation is counted from the new time, so after moving to a closer time you may no longer cancel for free.</p> : null}
+        {paidOnline && !nothingToLose ? <p className="notice notice--warning" role="note">Free cancellation is counted from the new time, so after moving to a closer time you may no longer cancel for free.</p> : null}
         <div className="actions">
           <Button loading={busy} onClick={() => void move(hold)}>{busy ? 'Please wait…' : 'Confirm new time'}</Button>
           <Button variant="secondary" disabled={busy || moveUnknown} onClick={() => void chooseAnother(hold)}>Choose another time</Button>

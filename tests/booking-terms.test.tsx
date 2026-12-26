@@ -30,7 +30,8 @@ const allOnline = { choice: 'FULL_ONLINE' as const, online_due: php(100000), at_
 const terms = (over: Partial<Terms> = {}): Terms => ({
   reservation_id: 'r1', payer_type: 'SELF_PAY', terms_hash: 'hash-1', consultation_fee: php(100000), reservation_fee: php(20000), reservation_fee_deductible: true,
   follow_up_reduction: php(0), total_due: php(100000), payment_options: [feeOnline, allOnline], approval_mode: 'AUTO',
-  cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: '2027-01-04T01:00:00Z' }, hold_expires_at: holdEnds, ...over,
+  cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: '2027-01-04T01:00:00Z', kept_after_deadline: php(20000) },
+  no_show: { late_grace_minutes: 15, refund_percent: 0, kept: php(20000) }, hold_expires_at: holdEnds, ...over,
 });
 
 type Reply = [number, object, Record<string, string>?] | 'network' | 'hang' | Promise<[number, object]>;
@@ -40,6 +41,7 @@ const refuse = (status: number, code: string, message: string, reason_code?: str
 const TERMS = 'GET /availability/holds/r1/terms';
 const NOTHING = 'You did not pay anything online, so there is nothing to refund.';
 const WILL_NOT = 'You do not pay anything online, so there is nothing to refund if you cancel.';
+const NOTHING_ONLINE = 'You can cancel until your visit starts. You pay nothing online, so there is nothing to refund.';
 const AT_CLINIC = 'You pay at the clinic. You do not pay anything online.';
 const PAYS = 'Your visit is confirmed only after you pay online. If you do not pay in time, the time is released and you do not have a visit. Online payment is still being set up and may not work yet.';
 let routes: Record<string, Reply[]>;
@@ -150,7 +152,8 @@ describe('before booking', () => {
     expect(screen.getByRole('radio', { name: /Pay the reservation fee: ₱200\.00 online now, ₱800\.00 at the clinic/ })).toBeTruthy();
     expect(screen.getByRole('radio', { name: /Pay everything online: ₱1,000\.00 now, nothing at the clinic/ })).toBeTruthy();
     expect(screen.queryByRole('radio', { name: /Pay at the clinic/ })).toBeNull();
-    expect(page()).toMatch(/You can cancel for free until .*Jan 4, 2027.*If you paid online, cancelling before then sends a refund request, which staff must approve\. After that, no refund request is sent\./);
+    expect(page()).toMatch(/You can cancel for free until .*Jan 4, 2027.*If you paid online, cancelling before then sends a refund request for all the money you paid\. If you cancel later, ₱200\.00 of it is not returned, and the refund request is for the rest, if you paid more\. Staff must approve a refund request\. If the clinic or doctor cancels, nothing is kept\./);
+    expect(page()).toContain('If you do not come, the clinic can record a missed visit from 15 minutes after the start. Then ₱200.00 of the money you paid online is not returned.');
     expect(page()).not.toContain('Listed fee');
   });
 
@@ -180,8 +183,8 @@ describe('before booking', () => {
     expect(screen.queryByRole('radio', { name: /Pay/ })).toBeNull();
     expect(page()).toContain('How you payPay at the clinic');
     expect(page()).toContain('Reservation feeNone');
-    expect(page()).toContain(WILL_NOT);
-    expect(page().replace(WILL_NOT, '')).not.toMatch(/refund/i);
+    expect(page()).toContain(NOTHING_ONLINE);
+    expect(page().replace(NOTHING_ONLINE, '')).not.toMatch(/refund/i);
     expect(page()).not.toContain('confirmed only after you pay');
     await press('Book this time');
     await screen.findByRole('heading', { name: 'Appointment confirmed' });
@@ -329,6 +332,15 @@ describe('a visit', () => {
     expect(page()).toContain('Paid online₱200.00');
     expect(page()).toContain('To pay at the clinic₱800.00');
     expect(page()).not.toContain('Still to pay online');
+  });
+
+  it('words the refund of a missed visit without saying that the patient cancelled', async () => {
+    routes['GET /appointments/a1/payment'] = [ok<Data<'/appointments/{id}/payment'>>({ id: 'pay1', payable_type: 'APPOINTMENT', payable_id: 'a1', method: 'GCASH', amount: php(100000), status: 'PAID', appointment_status: 'NO_SHOW', under_review: false, can_start_payment: false, cancel_requested: false, expires_at: holdEnds, paid_at: holdEnds, next_action: null, refund: { status: 'REQUESTED', amount: php(80000), reason_code: 'PATIENT_NO_SHOW' } })];
+    await view({ status: 'NO_SHOW', paid_online: php(100000), due_online: php(0), due_at_clinic: php(0) });
+    await screen.findByText('We received your GCash payment of ₱1,000.00. A refund of ₱800.00 is requested and waits for staff approval. No money has been returned yet.');
+    expect(page()).toContain('StatusMarked as no-show');
+    expect(page()).toContain('Paid online, not returned so far₱1,000.00');
+    expect(page()).not.toMatch(/cancel|clinic about a refund|not confirmed|Book another time/i);
   });
 
   it('shows nothing for amounts the server does not give', async () => {
@@ -516,6 +528,9 @@ describe('the check of a new time', () => {
     ['a visit paid at the clinic', { due_at_clinic: php(100000) }, false],
     ['an HMO visit', { payer_type: 'HMO' }, false],
     ['a free visit', { fee: php(0) }, false],
+    ['a fee that is never returned', { cancellation_preview: { refund_eligibility: 'NONE', refund_request_amount: null, free_cancel_until: null } }, false],
+    ['a booking where nothing is ever kept', { starts_at: '2027-01-05T01:00:00Z', cancellation_preview: { refund_eligibility: 'FULL', refund_request_amount: php(100000), free_cancel_until: '2027-01-05T01:00:00Z' } }, false],
+    ['a deadline before the visit', { starts_at: '2027-01-05T01:00:00Z', cancellation_preview: { refund_eligibility: 'FULL', refund_request_amount: php(100000), free_cancel_until: '2027-01-04T01:00:00Z' } }, true],
   ])('%s', async (_, over, warns) => {
     routes['GET /appointments/a1/payment'] = [noPayment];
     routes[`GET /doctors/d1/availability`] = [ok<Data<'/doctors/{doctorId}/availability'>>([{ ...slot, clinic_location_id: null }])];
@@ -561,7 +576,7 @@ describe('changed terms of an HMO visit', () => {
 // W-4 (qa-fees26): the new end of free cancellation is written in the clinic's time zone.
 it('writes a changed free-cancellation time in the time zone of the clinic', async () => {
   routes[`GET /doctors/${DOCTOR}/availability`] = [ok<Data<'/doctors/{doctorId}/availability'>>([{ ...slot, timezone: 'Asia/Tokyo' }])];
-  routes[TERMS] = [ok<Terms>(terms()), ok<Terms>(terms({ terms_hash: 'hash-2', cancellation: { rule: 'DEADLINE', free_cancellation_hours: 48, free_cancel_until: '2027-01-03T01:00:00Z' } }))];
+  routes[TERMS] = [ok<Terms>(terms()), ok<Terms>(terms({ terms_hash: 'hash-2', cancellation: { rule: 'DEADLINE', free_cancellation_hours: 48, free_cancel_until: '2027-01-03T01:00:00Z', kept_after_deadline: php(20000) } }))];
   routes['POST /appointments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'The terms changed.', 'terms_changed')];
   await review();
   await pick(/Pay everything online/);
@@ -656,9 +671,9 @@ describe('one wording with the phone app', () => {
   });
 
   it('says that a free-cancellation time has ended before booking', async () => {
-    routes[TERMS] = [ok<Terms>(terms({ payment_options: [allOnline], cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: '2026-01-04T01:00:00Z' } }))];
+    routes[TERMS] = [ok<Terms>(terms({ payment_options: [allOnline], cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: '2026-01-04T01:00:00Z', kept_after_deadline: php(20000) } }))];
     await review();
-    await screen.findByText(/^Free cancellation for this time ended on .*Jan 4, 2026.*\. If you cancel, no refund request is sent\.$/);
+    await screen.findByText(/^Free cancellation for this time ended on .*Jan 4, 2026.*\. If you paid online and cancel, ₱200\.00 is not returned\. If you paid more, cancelling sends a refund request for the rest, which staff must approve\. If the clinic or doctor cancels, nothing is kept\.$/);
   });
 });
 

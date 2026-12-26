@@ -182,12 +182,15 @@ export const returnsByItself = (preview: CancellationPreview) => preview.refund_
 export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }, visit: Money = {}, maybePaid = false, refunded = false): string {
   if (preview.refund_request_amount) {
     if (returnsByItself(preview)) return `Cancelling returns all the money you paid: ${formatFee(preview.refund_request_amount)}.`;
-    return `Cancelling will open a refund request for ${formatFee(preview.refund_request_amount)}. Staff must approve it before any money is returned.`;
+    const kept = preview.refund_eligibility === 'PARTIAL' ? 'The reservation fee is not returned. ' : '';
+    return `${kept}Cancelling will open a refund request for ${formatFee(preview.refund_request_amount)}. Staff must approve it before any money is returned.`;
   }
   if (fee.amount === 0) return 'This appointment has no fee.';
   if (!maybePaid && paysAtClinic(visit)) return 'You did not pay anything online, so there is nothing to refund.';
   if (!maybePaid && visit.paid_online?.amount === 0) return 'We have not received an online payment for this visit. If you have paid, contact the clinic.';
-  const ended = preview.refund_eligibility === 'NONE' ? 'The free cancellation period has ended. ' : '';
+  // No free-cancel time: the reservation fee was never to be returned, so no period "ended".
+  const why = preview.free_cancel_until === null ? 'The reservation fee is not returned. ' : 'The free cancellation period has ended. ';
+  const ended = preview.refund_eligibility === 'NONE' ? why : '';
   return `${ended}Cancelling will not open a refund request.${refunded ? '' : ' If you have paid, contact the clinic.'}`;
 }
 

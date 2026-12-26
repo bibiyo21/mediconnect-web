@@ -18,7 +18,8 @@ const terms = (over: Partial<Schema<'HoldTermsResource'>> = {}): Schema<'HoldTer
     { choice: 'RESERVATION_FEE', online_due: php(10000), at_clinic_due: php(90000) },
     { choice: 'FULL_ONLINE', online_due: php(100000), at_clinic_due: php(0) },
   ],
-  cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: startsAt }, ...over,
+  cancellation: { rule: 'DEADLINE', free_cancellation_hours: 24, free_cancel_until: startsAt, kept_after_deadline: php(10000) },
+  no_show: { late_grace_minutes: 15, refund_percent: 0, kept: php(10000) }, ...over,
 });
 
 async function mockApi(page: Page, options: { changed?: boolean; lateTerms?: boolean; visit?: Partial<Data<'/appointments/{id}'>>; holdGate?: Promise<void>; terms?: Partial<Schema<'HoldTermsResource'>>; payment?: Data<'/appointments/{id}/payment'> } = {}) {
@@ -267,5 +268,19 @@ test('payments recorded at the clinic on a completed visit', async ({ page }) =>
   await expect(page.getByText('Still to pay at the clinic')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('list', { name: 'Payments the clinic recorded' }).getByRole('listitem')).toHaveCount(2);
   await expect(page.getByText('This is not an official receipt.', { exact: false })).toBeVisible();
+  await checkPage(page);
+});
+
+test('a fee that is never returned: said before booking and again when cancelling part of it', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await mockApi(page, { terms: { cancellation: { rule: 'NON_REFUNDABLE', free_cancellation_hours: 24, free_cancel_until: null, kept_after_deadline: php(10000) } } });
+  await toReview(page);
+  await expect(page.getByText('The reservation fee is not refundable. If you paid online and cancel, ₱100.00 is not returned.', { exact: false })).toBeVisible();
+  await expect(page.getByText('If you do not come, the clinic can record a missed visit from 15 minutes after the start. Then ₱100.00 of the money you paid online is not returned.')).toBeVisible();
+  await checkPage(page);
+  await mockApi(page, { visit: { status: 'CONFIRMED', allowed_actions: ['cancel'], ...paid, cancellation_preview: { refund_eligibility: 'PARTIAL', refund_request_amount: php(5000), free_cancel_until: null } } });
+  await page.goto(`/account/appointments/${VISIT}`);
+  await page.getByRole('button', { name: 'Cancel appointment' }).press('Enter');
+  await expect(page.getByText('The reservation fee is not returned. Cancelling will open a refund request for ₱50.00. Staff must approve it before any money is returned.')).toBeVisible({ timeout: 15_000 });
   await checkPage(page);
 });

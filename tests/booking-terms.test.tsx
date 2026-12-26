@@ -378,10 +378,22 @@ describe('a visit', () => {
     return screen.getByRole('button', { name: 'Yes, cancel it' }).closest('form')!.textContent!;
   };
 
+  // check-fees27 N-1: money already on its way back is not sent to the clinic for.
+  const NO_REQUEST = 'Cancelling will not open a refund request.';
+
+  it.each<[string, Partial<Detail>]>([
+    ['paid at the clinic after a waiver', { due_at_clinic: php(100000) }],
+    ['with an online amount still shown', { paid_online: php(20000), due_online: php(0), due_at_clinic: php(80000) }],
+  ])('does not say "contact the clinic" where the payment has a refund: %s', async (_, over) => {
+    const text = await question(over, ok<Data<'/appointments/{id}/payment'>>(money));
+    expect(text).toContain(NO_REQUEST);
+    expect(text).not.toContain('If you have paid');
+  });
+
   it.each<[string, Partial<Detail>, Reply]>([
-    ['a payment was received for a visit now paid at the clinic', { due_at_clinic: php(100000) }, ok<Data<'/appointments/{id}/payment'>>(money)],
+    ['a payment was received for a visit now paid at the clinic', { due_at_clinic: php(100000) }, ok<Data<'/appointments/{id}/payment'>>({ ...money, refund: null })],
     ['the payment cannot be read', { due_at_clinic: php(100000) }, 'network'],
-    ['a payment was received and is going back', { paid_online: php(0), due_online: php(20000), due_at_clinic: php(80000) }, ok<Data<'/appointments/{id}/payment'>>(money)],
+    ['a payment was received and its refund was closed without money', { paid_online: php(0), due_online: php(20000), due_at_clinic: php(80000) }, ok<Data<'/appointments/{id}/payment'>>({ ...money, refund: { status: 'CLOSED', amount: php(20000), reason_code: 'CAPTURE_ON_CANCELLED_BOOKING' } })],
   ])('never says that nothing was paid online where %s', async (_, over, reply) => {
     const text = await question(over, reply);
     expect(text).toContain(NEUTRAL);

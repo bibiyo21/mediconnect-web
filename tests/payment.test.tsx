@@ -464,3 +464,86 @@ describe('the server says whether a new payment can be started (6P-4)', () => {
     expect(screen.getByLabelText('Payment method')).toBeTruthy();
   });
 });
+
+// check-fees27 M-1: one page never says that the money is back and that it is not.
+describe('the visit is read again while the money returns', () => {
+  const NOT_BACK = 'Paid online, not returned so far';
+  const money = { amount: 65000, currency: 'PHP' };
+  const before: Detail = { ...appointment, status: 'CANCELLED', hold_expires_at: null, allowed_actions: [], paid_online: money };
+  const after: Detail = { ...before, paid_online: { amount: 0, currency: 'PHP' } };
+  const refunded = (status: NonNullable<Payment['refund']>['status']): Payment => ({ ...paid, status: status === 'SUCCEEDED' ? 'REFUNDED' : 'PAID', appointment_status: 'CANCELLED', paid_at: soon, refund: { status, amount: money, reason_code: 'BOOKING_NOT_APPROVED' } });
+  const visits = () => calls.filter((c) => c.route === APPOINTMENT).length;
+  const reads = () => calls.filter((c) => c.route === PAYMENT).length;
+
+  it('reads it again when the refund had ended after the visit was read, once only', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    routes[APPOINTMENT] = [ok<Detail>(before), ok<Detail>(after)];
+    routes[PAYMENT] = [ok<Payment>(refunded('SUCCEEDED'))];
+    view();
+    await screen.findByText(/₱650\.00 was refunded/);
+    await waitFor(() => expect(screen.queryByText(NOT_BACK)).toBeNull());
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(visits()).toBe(2);
+    expect(reads()).toBe(1);
+  });
+
+  it('keeps checking while the refund is approved or processing, then reads the visit again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    routes[APPOINTMENT] = [ok<Detail>(before), ok<Detail>(before), ok<Detail>(before), ok<Detail>(after)];
+    routes[PAYMENT] = [ok<Payment>(refunded('APPROVED')), ok<Payment>(refunded('PROCESSING')), ok<Payment>(refunded('SUCCEEDED'))];
+    view();
+    await screen.findByText(/is recorded but not completed yet/);
+    expect(screen.getByText(NOT_BACK)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(24_000));
+    await screen.findByText(/₱650\.00 was refunded/);
+    await waitFor(() => expect(screen.queryByText(NOT_BACK)).toBeNull());
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(reads()).toBe(3);
+    expect(visits()).toBe(4);
+  });
+
+  it('stops checking at the limit, and "Check payment status" still clears it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    routes[APPOINTMENT] = [ok<Detail>(before)];
+    routes[PAYMENT] = [ok<Payment>(refunded('PROCESSING'))];
+    view();
+    await screen.findByText(/is recorded but not completed yet/);
+    await act(() => vi.advanceTimersByTimeAsync(12_000 * 50));
+    expect(screen.getByText(/We stopped checking automatically/)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(reads()).toBe(51);
+    expect(visits()).toBe(2);
+    routes[APPOINTMENT] = [ok<Detail>(after)];
+    routes[PAYMENT] = [ok<Payment>(refunded('SUCCEEDED'))];
+    fireEvent.click(screen.getByRole('button', { name: 'Check payment status' }));
+    await screen.findByText(/₱650\.00 was refunded/);
+    await waitFor(() => expect(screen.queryByText(NOT_BACK)).toBeNull());
+  });
+
+  it('does not check a refund that waits for staff', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    routes[APPOINTMENT] = [ok<Detail>(before)];
+    routes[PAYMENT] = [ok<Payment>(refunded('REQUESTED'))];
+    view();
+    await screen.findByText(/waits for staff approval/);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(reads()).toBe(1);
+  });
+});
+
+// check-fees27 M-2, the website's side: nothing to pay with after "too late".
+describe('a payment refused as too late with one already open', () => {
+  it('offers no link, no time to pay by and no restart, whatever the visit still says', async () => {
+    routes[PAYMENT] = [ok<Payment>({ ...payment, next_action: null })];
+    routes['POST /payments'] = [refuse(409, 'INVALID_STATE_TRANSITION', 'approval_time_passed')];
+    view();
+    await screen.findByText(/is not confirmed yet/);
+    routes[PAYMENT] = [ok<Payment>(payment)];
+    fireEvent.click(screen.getByRole('button', { name: 'Get the payment link again' }));
+    await screen.findByText(/It is too late for the clinic to answer/);
+    await waitFor(() => expect(calls.filter((c) => c.route === PAYMENT).length).toBeGreaterThan(1));
+    expect(screen.queryByRole('link', { name: /Open the payment page/ })).toBeNull();
+    expect(screen.queryByText(/Pay by /)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Get the payment link again' })).toBeNull();
+  });
+});

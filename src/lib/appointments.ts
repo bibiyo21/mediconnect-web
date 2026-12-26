@@ -157,8 +157,9 @@ export const returnsByItself = (preview: CancellationPreview) => preview.refund_
  * What cancelling would do about money. Worded only from `refund_request_amount`: a request staff decide, unless the server says
  * that the money returns by itself.
  * `maybePaid`: the payment shows money received, or could not be read, so it is not said that nothing was paid.
+ * `refunded`: the payment has a refund, so the patient is not sent to the clinic about that money.
  */
-export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }, visit: Money = {}, maybePaid = false): string {
+export function cancellationOutcome(preview: CancellationPreview, fee: { amount: number }, visit: Money = {}, maybePaid = false, refunded = false): string {
   if (preview.refund_request_amount) {
     if (returnsByItself(preview)) return `Cancelling returns all the money you paid: ${formatFee(preview.refund_request_amount)}.`;
     return `Cancelling will open a refund request for ${formatFee(preview.refund_request_amount)}. Staff must approve it before any money is returned.`;
@@ -167,7 +168,7 @@ export function cancellationOutcome(preview: CancellationPreview, fee: { amount:
   if (!maybePaid && paysAtClinic(visit)) return 'You did not pay anything online, so there is nothing to refund.';
   if (!maybePaid && visit.paid_online?.amount === 0) return 'We have not received an online payment for this visit. If you have paid, contact the clinic.';
   const ended = preview.refund_eligibility === 'NONE' ? 'The free cancellation period has ended. ' : '';
-  return `${ended}Cancelling will not open a refund request. If you have paid, contact the clinic.`;
+  return `${ended}Cancelling will not open a refund request.${refunded ? '' : ' If you have paid, contact the clinic.'}`;
 }
 
 /**

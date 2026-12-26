@@ -16,6 +16,8 @@ type Method = Payment['method'];
 
 const METHODS: Record<Method, string> = { GCASH: 'GCash', MAYA: 'Maya', CARD_VISA: 'Visa card', CARD_MASTERCARD: 'Mastercard' };
 const OPEN: Payment['status'][] = ['INITIATED', 'PENDING', 'AUTHORIZED'];
+// Money on its way back: the visit's own money lines change when it arrives.
+const MOVING: NonNullable<Payment['refund']>['status'][] = ['APPROVED', 'PROCESSING'];
 // The server asks the provider again at most every 10 seconds. After about 10 minutes the patient checks by hand.
 const POLL_MS = 12_000;
 const POLL_LIMIT = 50;
@@ -105,6 +107,8 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
   const key = useIdempotencyKey();
   const heading = useRef<HTMLHeadingElement>(null);
   const turn = useRef(0);
+  // The refund state the visit was last read after. Another one means its money lines may be old.
+  const seenRefund = useRef<string | null>(null);
   const { id, status } = a;
   // The server decides whether a payment can be started or continued now (backend: allowed_actions 'pay').
   const canPay = a.allowed_actions.includes('pay');
@@ -126,8 +130,11 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
       }
       // A final state answers the question a lost cancel left open.
       else setMessage((m) => (m === CANCEL_UNKNOWN ? null : m));
-      // The server moved the booking: show its new state.
-      if (data.appointment_status !== status) await onChanged();
+      // The server moved the booking or its refund: show the visit's new state.
+      const refund = data.refund?.status ?? null;
+      const moved = refund !== seenRefund.current;
+      seenRefund.current = refund;
+      if (moved || data.appointment_status !== status) await onChanged();
     } catch (error) {
       if (mine !== turn.current) return;
       if (error instanceof ApiError && error.status === 401) void refresh();
@@ -148,9 +155,12 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
   }, [load]);
 
   const open = typeof payment === 'object' && OPEN.includes(payment.status);
+  const returning = typeof payment === 'object' && !!payment.refund && MOVING.includes(payment.refund.status);
+  // What the server may still change by itself.
+  const watching = open || returning;
 
   useEffect(() => {
-    if (!open) return;
+    if (!watching) return;
     let polls = 0;
     const timer = setInterval(() => {
       if (document.hidden) return;
@@ -169,7 +179,7 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
       document.removeEventListener('visibilitychange', back);
       setStopped(false);
     };
-  }, [open, load]);
+  }, [watching, load]);
 
   const start = async (chosen: Method) => {
     setBusy(true);
@@ -265,9 +275,9 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
   const current = typeof payment === 'object' ? payment : null;
   const tooLate = message === TOO_LATE;
   const unsure = open && !!current?.cancel_requested;
-  const link = current && !unsure && unpaid && canPay ? safeLink(current.next_action) : null;
+  const link = current && !unsure && unpaid && canPay && !tooLate ? safeLink(current.next_action) : null;
   // The server gave a link we will not follow: asking again returns the same one.
-  const refused = !unsure && canPay && !link && unpaid && !!current?.next_action?.url && current.next_action.type !== 'NONE';
+  const refused = !unsure && canPay && !tooLate && !link && unpaid && !!current?.next_action?.url && current.next_action.type !== 'NONE';
   const reviewing = !!current?.under_review;
   // Whether a new payment can follow this one is the server's answer (can_start_payment), never worked out from its status.
   const canStart = !tooLate && !reviewing && canPay && unpaid && !holdEnded(a.hold_expires_at, now) && (payment === 'none' || current?.can_start_payment === true);
@@ -311,7 +321,7 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
           {checkFailed ? <p role="status" className="muted">We could not check the payment just now.</p> : null}
           <div className="actions">
             <Button variant="secondary" onClick={() => void load()}>Check payment status</Button>
-            {!link && !refused && unpaid && canPay ? <Button variant="secondary" loading={busy} onClick={() => void start(current.method)}>{unsure ? 'Continue with this payment' : 'Get the payment link again'}</Button> : null}
+            {!link && !refused && unpaid && canPay && !tooLate ? <Button variant="secondary" loading={busy} onClick={() => void start(current.method)}>{unsure ? 'Continue with this payment' : 'Get the payment link again'}</Button> : null}
             {!confirmingCancel && !reviewing ? <Button variant="secondary" disabled={busy} onClick={() => { setConfirmingCancel(true); setMessage(null); }}>Cancel this payment</Button> : null}
           </div>
           {confirmingCancel ? (
@@ -323,6 +333,15 @@ export function PaymentPanel({ appointment: a, onChanged, onRead }: Props) {
               </div>
             </div>
           ) : null}
+        </>
+      ) : null}
+      {returning && !open ? (
+        <>
+          {stopped ? <p role="status">We stopped checking automatically. Press &quot;Check payment status&quot;.</p> : null}
+          {checkFailed ? <p role="status" className="muted">We could not check the payment just now.</p> : null}
+          <div className="actions">
+            <Button variant="secondary" onClick={() => void load()}>Check payment status</Button>
+          </div>
         </>
       ) : null}
       {canStart ? (

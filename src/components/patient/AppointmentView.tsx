@@ -10,7 +10,7 @@ import { RescheduleProposal } from '@/components/patient/RescheduleProposal';
 import { MoneyLines, UnpaidNotice, WaitingNotice, WaivedNotice } from '@/components/patient/VisitMoney';
 import { Button, Notice, SelectField, useFocusFirstError } from '@/components/ui';
 import { ApiError, get, isNotFound, post, userMessage } from '@/lib/api';
-import { cancellationOutcome, endedText, formatDate, formatFee, formatWhen, inDoubt, returnsByItself, showsNothingPaid, statusLabel, useIdempotencyKey, type AppointmentDetail, type CancellationPreview, type Payment } from '@/lib/appointments';
+import { cancellationOutcome, endedText, formatDate, formatFee, formatWhen, inDoubt, returnsByItself, statusLabel, useIdempotencyKey, type AppointmentDetail, type CancellationPreview, type Payment } from '@/lib/appointments';
 import { REQUEST_TIMEOUT_MS, useSession } from '@/lib/session';
 
 type Reason = components['schemas']['CancelAppointmentRequest']['reason'];
@@ -26,13 +26,16 @@ const REASONS: [Reason, string][] = [
 const CANCEL_CLOSED = 'This appointment can no longer be cancelled here, because it has started or you are checked in. Contact the clinic.';
 const CANCEL_GONE = 'This appointment changed and can no longer be cancelled. Its current status is shown below.';
 
-/** Whether money arrived for the visit, from its payment. Only the API's own "no payment" answers no; a failed read cannot. */
-async function mayHavePaid(id: string): Promise<boolean> {
+/**
+ * What the visit's payment says about money. Only the API's own "no payment" says that none arrived; a failed read cannot.
+ * A refund closed without money is none.
+ */
+async function readMoney(id: string): Promise<{ maybePaid: boolean; refunded: boolean }> {
   try {
-    const payment = await get('/appointments/{id}/payment', { params: { id }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-    return payment.paid_at !== null || payment.refund !== null || payment.under_review;
+    const { paid_at, refund, under_review } = await get('/appointments/{id}/payment', { params: { id }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    return { maybePaid: paid_at !== null || refund !== null || under_review, refunded: !!refund && refund.status !== 'CLOSED' };
   } catch (error) {
-    return !isNotFound(error);
+    return { maybePaid: !isNotFound(error), refunded: false };
   }
 }
 
@@ -41,7 +44,7 @@ export function AppointmentView({ id }: { id: string }) {
   const [data, setData] = useState<AppointmentDetail | 'loading' | 'missing' | { error: string }>('loading');
   const [asking, setAsking] = useState(false);
   // The outcome on screen in the cancel confirmation. A copy, so a background reload cannot change it unnoticed.
-  const [shown, setShown] = useState<'reading' | 'failed' | { preview: CancellationPreview | null; maybePaid: boolean }>('reading');
+  const [shown, setShown] = useState<'reading' | 'failed' | { preview: CancellationPreview | null; maybePaid: boolean; refunded: boolean }>('reading');
   const [changed, setChanged] = useState(false);
   // Only the latest read of the outcome counts; closing the confirmation drops it.
   const reading = useRef(0);
@@ -86,8 +89,9 @@ export function AppointmentView({ id }: { id: string }) {
       setData(fresh);
       if (fresh.allowed_actions.includes('cancel')) {
         const preview = fresh.cancellation_preview ?? null;
-        const maybePaid = !!preview && !preview.refund_request_amount && showsNothingPaid(fresh) && (await mayHavePaid(id));
-        if (mine === reading.current) setShown({ preview, maybePaid });
+        const asks = !!preview && !preview.refund_request_amount && fresh.fee.amount > 0;
+        const money = asks ? await readMoney(id) : { maybePaid: false, refunded: false };
+        if (mine === reading.current) setShown({ preview, ...money });
         return;
       }
       setAsking(false);
@@ -250,7 +254,7 @@ export function AppointmentView({ id }: { id: string }) {
                 <p><Button type="button" variant="secondary" onClick={() => void readOutcome()}>Check again</Button></p>
               </>
             ) : null}
-            {typeof shown === 'object' && shown.preview ? <p className="notice notice--warning" role="status">{cancellationOutcome(shown.preview, a.fee, a, shown.maybePaid)}</p> : null}
+            {typeof shown === 'object' && shown.preview ? <p className="notice notice--warning" role="status">{cancellationOutcome(shown.preview, a.fee, a, shown.maybePaid, shown.refunded)}</p> : null}
             <SelectField label="Reason" value={reason} autoFocus disabled={unknown} onChange={(e) => setReason(e.target.value as Reason)} error={errors.reason}>
               <option value="">Choose a reason</option>
               {REASONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
